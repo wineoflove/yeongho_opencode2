@@ -46,7 +46,12 @@ const subscriptionCatalog = (lists: { current: Record<string, readonly string[]>
     get: () =>
       Effect.sync(() => [
         {
-          info: { id: Provider.ID.openai, name: "OpenAI", activation: "auto", package: "@opencode/ai/providers/openai" },
+          info: {
+            id: Provider.ID.openai,
+            name: "OpenAI",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai",
+          },
           models: [],
           environment: [],
           subscriptions: lists.current,
@@ -553,6 +558,11 @@ describe("ChatGPTPlugin", () => {
       expect(url.searchParams.has("agent_name_hint")).toBe(false)
       expect(url.searchParams.get("ext_agent_host_id")).toBe(hostID)
       expect(new URL(url.searchParams.get("redirect_uri") ?? "").hostname).toBe("127.0.0.1")
+      const again = yield* authorize()
+      expect(again.searchParams.get("client_id")).toBe("oaiapp_issued")
+      expect(again.searchParams.has("agent_name_hint")).toBe(false)
+      expect(again.searchParams.has("login_hint")).toBe(false)
+      expect(yield* credentials.list(Integration.ID.make("openai"))).toHaveLength(1)
     }),
   )
 
@@ -957,7 +967,10 @@ describe("ChatGPTPlugin", () => {
         }),
       })
       yield* addPlugin().pipe(
-        Effect.provideService(ModelsDev.Service, subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol", "gpt-7"] } })),
+        Effect.provideService(
+          ModelsDev.Service,
+          subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol", "gpt-7"] } }),
+        ),
       )
       expect(
         (yield* models.available())

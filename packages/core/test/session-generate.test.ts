@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import {
   AIError,
   CompactionPart,
+  InvalidRequestError,
   LLMClient,
   LLMEvent,
   LLMResponse,
@@ -323,23 +324,75 @@ it.effect("pooled generate rejects an installed native checkpoint before inferen
   ),
 )
 
-it.effect("blocks auxiliary generation when its account pool is paused", () =>
+for (const history of [true, false]) {
+  it.effect(`blocks auxiliary generation when its account pool is paused (history: ${history})`, () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const { session, instances } = yield* setup
+      const pools = yield* AccountPool.Service
+      poolBinding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_generate") }
+      yield* pools.reportFailure(poolBinding, "access-denied")
+      const error = yield* SessionGenerate.generate({ session, prompt: "Fixture", history }).pipe(
+        Effect.provideService(Instance.Service, instances),
+        Effect.flip,
+      )
+      expect(error._tag).toBe("Integration.Authorization")
+      expect(requests).toHaveLength(0)
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          poolBinding = undefined
+        }),
+      ),
+    ),
+  )
+}
+
+it.effect("keeps pooled stateless structured generation and its tool-choice fallback inside the account lock", () =>
   Effect.gen(function* () {
-    requests.length = 0
-    const { session, instances } = yield* setup
-    const pools = yield* AccountPool.Service
-    poolBinding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_generate") }
-    yield* pools.reportFailure(poolBinding, "access-denied")
-    const error = yield* SessionGenerate.generate({ session, prompt: "Fixture" }).pipe(
-      Effect.provideService(Instance.Service, instances),
-      Effect.flip,
+    instruction = Instructions.unavailable
+    const { db, session, instances } = yield* setup
+    const before = yield* durableState(db, sessionID)
+    const llm = yield* TestLLM.Test
+    let validations = 0
+    poolBinding = {
+      integrationID: Integration.ID.make("test"),
+      credentialID: Credential.ID.make("cred_structured"),
+      validate: () =>
+        Effect.sync(() => {
+          validations++
+        }),
+    }
+    yield* llm.push(
+      TestLLM.failAfter(
+        new AIError({
+          reason: new InvalidRequestError({ message: "Only tool_choice: auto is supported" }),
+        }),
+      ),
+      TestLLM.toolCall("structured", "respond", { ok: true }),
     )
-    expect(error._tag).toBe("Integration.Authorization")
-    expect(requests).toHaveLength(0)
+    const result = yield* SessionGenerate.generate({
+      session,
+      prompt: "Return a result",
+      history: false,
+      system: "Only structured output",
+      output: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+    }).pipe(Effect.provideService(Instance.Service, instances), Effect.provideService(LLMClient.Service, llm))
+    expect(result.output).toEqual({ ok: true })
+    expect(validations).toBe(1)
+    const sent = yield* llm.requests()
+    expect(sent).toHaveLength(2)
+    expect(sent[0]?.toolChoice?.type).toBe("tool")
+    expect(sent[1]?.toolChoice?.type).toBe("auto")
+    expect(userTexts(sent[0])).toEqual(["Return a result"])
+    expect(sent[0]?.system.map((part) => part.text)).toEqual(["Only structured output"])
+    expect(yield* durableState(db, sessionID)).toEqual(before)
   }).pipe(
+    Effect.provide(TestLLM.testLayer()),
     Effect.ensuring(
       Effect.sync(() => {
         poolBinding = undefined
+        instruction = "Initial context"
       }),
     ),
   ),
