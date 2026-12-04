@@ -89,7 +89,7 @@ for (const method of ["chatgpt-headless", "chatgpt-token-sharing"]) {
             method: "POST",
             url: "https://fixture.invalid/v1/responses",
             body: "{}",
-            headers: Headers.fromInput(resolved.model.options?.headers),
+            headers: Headers.fromInput(resolved.model.options?.http?.headers),
           })
         }),
       )

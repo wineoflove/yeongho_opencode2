@@ -1,25 +1,26 @@
 import { expect } from "bun:test"
 import {
+  AI,
   AIError,
   CompactionPart,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
-  LLMResponse,
+  AssistantMessage,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
   ToolDefinition,
   TransportError,
+  Usage,
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
-import { TestLLM } from "@opencode/ai/testing"
+import { TestAI, TestLLM } from "@opencode/ai/testing"
 import type { StreamOptions } from "@opencode/ai/route"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { Event } from "@opencode/schema/event"
@@ -72,32 +73,23 @@ let poolBinding: AccountPool.Binding | undefined
 const sessionID = SessionSchema.ID.make("ses_generate_test")
 
 const model = LanguageModel.make({ id: "generate-model", provider: "test", route: OpenAIChat.route })
-const client = Layer.mock(LLMClient.Service)({
+const client = TestAI.layer({
   stream: () => Stream.die(new Error("unused")),
   generate: (request, requestOptions) =>
     Effect.sync(() => {
       requests.push(request)
       options.push(requestOptions)
-      const response = LLMResponse.fromEvents([
-        LLMEvent.stepStart({ index: 0 }),
-        LLMEvent.textStart({ id: "generate" }),
-        LLMEvent.textDelta({ id: "generate", text: "Transient answer" }),
-        LLMEvent.textEnd({ id: "generate" }),
-        LLMEvent.stepFinish({
-          index: 0,
-          reason: { normalized: "stop" },
-          usage: {
-            inputTokens: 100,
-            outputTokens: 10,
-            nonCachedInputTokens: 60,
-            cacheReadInputTokens: 30,
-            cacheWriteInputTokens: 10,
-          },
+      return {
+        message: new AssistantMessage({ role: "assistant", content: [{ type: "text", text: "Transient answer" }] }),
+        usage: new Usage({
+          inputTokens: 100,
+          outputTokens: 10,
+          nonCachedInputTokens: 60,
+          cacheReadInputTokens: 30,
+          cacheWriteInputTokens: 10,
         }),
-        LLMEvent.finish({ reason: { normalized: "stop" } }),
-      ])
-      if (!response) throw new Error("Incomplete generate response")
-      return response
+        finish: { reason: "stop" as const },
+      }
     }),
 })
 const models = Layer.mock(SessionRunnerModel.Service)({
@@ -173,11 +165,11 @@ const it = testEffect(
       SessionContext.node,
       AccountPool.node,
       PluginHooks.node,
-      llmClient,
+      aiClient,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
-      llmClient.replace(client),
+      aiClient.replace(client),
       SessionRunnerModel.node.replace(models),
       InstructionBuiltIns.node.replace(builtins),
       InstructionDiscovery.node.replace(discovery),
@@ -377,7 +369,7 @@ it.effect("keeps pooled stateless structured generation and its tool-choice fall
       history: false,
       system: "Only structured output",
       output: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
-    }).pipe(Effect.provideService(Instance.Service, instances), Effect.provideService(LLMClient.Service, llm))
+    }).pipe(Effect.provideService(Instance.Service, instances), Effect.provideService(AI.Service, TestAI.make(llm)))
     expect(result.output).toEqual({ ok: true })
     expect(validations).toBe(1)
     const sent = yield* llm.requests()
@@ -398,48 +390,42 @@ it.effect("keeps pooled stateless structured generation and its tool-choice fall
   ),
 )
 
-for (const filtered of ["step", "finish"] as const) {
-  it.effect(`pauses pooled generation on a ${filtered} content-filter without returning partial text`, () =>
-    Effect.gen(function* () {
-      instruction = "Initial context"
-      const { session, instances } = yield* setup
-      const llm = yield* LLMClient.Service
-      poolBinding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_generate") }
-      const response = LLMResponse.fromEvents([
-        LLMEvent.stepStart({ index: 0 }),
-        LLMEvent.textStart({ id: "filtered" }),
-        LLMEvent.textDelta({ id: "filtered", text: "Must not escape" }),
-        LLMEvent.textEnd({ id: "filtered" }),
-        LLMEvent.stepFinish({ index: 0, reason: { normalized: filtered === "step" ? "content-filter" : "stop" } }),
-        LLMEvent.finish({ reason: { normalized: filtered === "finish" ? "content-filter" : "stop" } }),
-      ])
-      if (!response) return yield* Effect.die("Incomplete filtered response fixture")
-      let calls = 0
-      const generate = SessionGenerate.generate({ session, prompt: "Fixture" }).pipe(
-        Effect.provideService(Instance.Service, instances),
-        Effect.provideService(LLMClient.Service, {
-          ...llm,
-          generate: () =>
-            Effect.sync(() => {
-              calls++
-              return response
-            }),
-        }),
-      )
-      const error = yield* generate.pipe(Effect.flip)
-      expect(error._tag).toBe("Integration.Authorization")
-      const next = yield* generate.pipe(Effect.flip)
-      expect(next._tag).toBe("Integration.Authorization")
-      expect(calls).toBe(1)
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          poolBinding = undefined
-        }),
-      ),
+it.effect("pauses pooled generation on a content-filter finish without returning partial text", () =>
+  Effect.gen(function* () {
+    instruction = "Initial context"
+    const { session, instances } = yield* setup
+    const llm = yield* AI.Service
+    poolBinding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_generate") }
+    const response = {
+      message: Message.assistant("Must not escape"),
+      usage: new Usage({}),
+      finish: { reason: "content-filter" as const },
+    }
+    let calls = 0
+    const generate = SessionGenerate.generate({ session, prompt: "Fixture" }).pipe(
+      Effect.provideService(Instance.Service, instances),
+      Effect.provideService(AI.Service, {
+        ...llm,
+        generate: () =>
+          Effect.sync(() => {
+            calls++
+            return response
+          }),
+      }),
+    )
+    const error = yield* generate.pipe(Effect.flip)
+    expect(error._tag).toBe("Integration.Authorization")
+    const next = yield* generate.pipe(Effect.flip)
+    expect(next._tag).toBe("Integration.Authorization")
+    expect(calls).toBe(1)
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        poolBinding = undefined
+      }),
     ),
-  )
-}
+  ),
+)
 
 it.effect(
   "generates from fresh settled Session context and records only its usage",
@@ -525,8 +511,8 @@ it.effect(
       expect(requests).toHaveLength(1)
       expect(requests[0]?.model).toBe(model)
       expect(requests[0]?.system.map((part) => part.text)).toContain("Initial context")
-      expect(requests[0]?.headers).toMatchObject({ "X-Session-Id": sessionID })
-      expect(requests[0]?.promptCacheKey).toBe(sessionID)
+      expect(requests[0]?.http?.headers).toMatchObject({ "X-Session-Id": sessionID })
+      expect(requests[0]?.affinity).toBe(sessionID)
       const instructionUpdates = requests[0]?.messages.flatMap((message) =>
         message.role === "system"
           ? message.content.flatMap((content) => (content.type === "text" ? [content.text] : []))
@@ -623,7 +609,7 @@ it.effect("honors the provider retry veto for auxiliary generation", () =>
     yield* llm.push(TestLLM.failAfter(failure), TestLLM.text("Must not be sent", "unexpected"))
     const error = yield* SessionGenerate.generate({ session, prompt: "Fixture" }).pipe(
       Effect.provideService(Instance.Service, instances),
-      Effect.provideService(LLMClient.Service, llm),
+      Effect.provideService(AI.Service, TestAI.make(llm)),
       Effect.flip,
     )
     expect(error).toBe(failure)
@@ -654,14 +640,14 @@ it.effect("regenerates a failed partial answer without mutating Session history"
         new AIError({
           reason: new TransportError({ message: "Disconnected", transport: "http", operation: "read" }),
         }),
-        LLMEvent.textStart({ id: "failed" }),
-        LLMEvent.textDelta({ id: "failed", text: "Discard this" }),
+        StreamEvent.textStart({ id: "failed" }),
+        StreamEvent.textDelta({ id: "failed", text: "Discard this" }),
       ),
       TestLLM.text("Fresh answer", "success"),
     )
     const result = yield* SessionGenerate.generate({ session, prompt: "Summarize privately" }).pipe(
       Effect.provideService(Instance.Service, instances),
-      Effect.provideService(LLMClient.Service, llm),
+      Effect.provideService(AI.Service, TestAI.make(llm)),
       Effect.forkChild({ startImmediately: true }),
     )
     yield* llm.wait(1)

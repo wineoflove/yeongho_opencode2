@@ -192,7 +192,6 @@ function fixture(
             key: () => Effect.die("No account writes allowed"),
             external: () => Effect.die("No account writes allowed"),
             activate: () => Effect.die("No global activation allowed"),
-            update: () => Effect.die("No account writes allowed"),
             remove: () => Effect.die("No account writes allowed"),
             status: () => Effect.die("No status writes allowed"),
           },
@@ -217,7 +216,7 @@ const authorization = (resolved: ModelResolver.Resolved) =>
     method: "POST",
     url: "http://127.0.0.1:1/v1/chat/completions",
     body: "{}",
-    headers: Headers.fromInput(resolved.model.options?.headers),
+    headers: Headers.fromInput(resolved.model.options?.http?.headers),
   })
 
 describe("request-local model credentials", () => {

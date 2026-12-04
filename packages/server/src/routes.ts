@@ -59,6 +59,7 @@ import { SpaceStore } from "./space-store"
 import { CorsConfig } from "./cors"
 import { AccountPool } from "@opencode/core/account-pool"
 import { handlers } from "./handlers"
+import { MachinesFlag } from "./handlers/machine"
 import { authorizationLayer } from "./middleware/authorization"
 import { schemaErrorLayer } from "./middleware/schema-error"
 import { defectResponseLayer } from "./middleware/defect-response"
@@ -114,6 +115,7 @@ const applicationServiceNodes = [
   Workspace.node,
   // The machine list: where a carrier hands over the workers dialing in from other computers.
   Machines.node,
+  MachinesFlag.node,
   // The home's key, which the link's handshake signs with.
   Identity.node,
   FileWatch.node,
@@ -187,6 +189,7 @@ function makeRoutes(
     Bus.node.replace(Bus.configured({ persist: options.events?.persist })),
     App.node.replace(App.configured(options.app)),
     ModelsDev.node.replace(ModelsDev.configured(options.models)),
+    PushList.node.replace(PushList.configured(options.experimental?.push)),
     httpFetch.replace(fetchLayer(options.fetch)),
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),

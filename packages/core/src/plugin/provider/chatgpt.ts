@@ -1,9 +1,7 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { define } from "@opencode/plugin/effect/plugin"
-// import { Deferred, Duration, Effect, Option, Schema, Semaphore, Stream } from "effect"
 import { Deferred, Effect, Equal, Exit, Option, Schema, Semaphore, Stream } from "effect"
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { Server, ServerResponse } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
@@ -11,7 +9,6 @@ import { credentialRequestError } from "../../credential-request-error.js"
 import { requestUsesOAuth } from "../../request-auth.js"
 import { Bus } from "../../bus.js"
 import { Integration } from "../../integration.js"
-// import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
@@ -89,8 +86,6 @@ const RemoteModel = Schema.Struct({
   input_modalities: Schema.Array(Schema.String),
   supported_reasoning_levels: Schema.optional(Schema.Array(Schema.Struct({ effort: Schema.String }))),
 })
-type RemoteModel = typeof RemoteModel.Type
-const RemoteModels = Schema.Struct({ models: Schema.Array(RemoteModel) })
 const decodeCachedModels = Schema.decodeUnknownOption(Schema.Array(RemoteModel))
 
 const decodeMetadata = Schema.decodeUnknownOption(
@@ -134,7 +129,11 @@ const signIn = (app: App.Info, savedClientID: () => string | undefined, storage:
             Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
             response
               .writeHead(400, { "Content-Type": "text/html" })
-              .end(OauthCallbackPage.error(error, { provider: "ChatGPT" }))
+              .end(
+                url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
+                  ? OauthCallbackPage.cancelled({ provider: "ChatGPT" })
+                  : OauthCallbackPage.error(error, { provider: "ChatGPT" }),
+              )
             return
           }
           if (!authorizationCode || url.searchParams.get("state") !== state) {
@@ -235,11 +234,9 @@ export const ChatGPTPlugin = define({
     let catalogAuth: Provider.CatalogAuth = { integrationID, sourceKey: null, method: null }
     const loading = Semaphore.makeUnsafe(1)
     let chatgpt: Credential.OAuth | undefined
-    // let available: ReadonlyArray<RemoteModel> | undefined
     let source: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
 
     const load = Effect.fn("ChatGPTPlugin.load")(function* () {
-      // const previous = IntegrationConnection.key(source)
       const { connection, credential } = yield* storedCredential(ctx, integrationID)
       catalogAuth = {
         integrationID,
@@ -254,11 +251,6 @@ export const ChatGPTPlugin = define({
       chatgpt = credential?.type === "oauth" && credential.methodID === methodID ? credential : undefined
       const previous = source
       source = chatgpt ? connection : undefined
-      // if (previous !== IntegrationConnection.key(source)) {
-      //   const metadata = Option.getOrUndefined(decodeMetadata(chatgpt?.metadata))
-      //   const stored = metadata ? yield* ctx.storage.get(modelCacheKey(metadata.clientID)) : undefined
-      //   available = Option.getOrUndefined(decodeCachedModels(stored))
-      // }
       return !Equal.equals(previous, source)
     })
 
@@ -338,9 +330,6 @@ export const ChatGPTPlugin = define({
       if (!updated) return
       providers.add({
         info: updated.provider,
-        // models: available
-        //   ? deriveModels(available, Array.from(item.models.values()))
-        //   : Array.from(item.models.values()).filter((model) => fallbackModels.has(model.id)),
         models: Array.from(item.models.values()).filter((model) => (plan.current ?? fallbackModels).has(model.id)),
         sourceConnection: source.type === "credential" ? { ...source, id: Credential.ID.make(source.id) } : source,
       })
@@ -357,45 +346,10 @@ export const ChatGPTPlugin = define({
             draft.enabled = false
             return
           }
-          // if (available && !available.some((remote) => remote.slug === (draft.modelID ?? draft.id))) {
-          //   draft.enabled = false
-          //   return
-          // }
           draft.cost = []
         })
       }
     })
-    // const refreshModels = Effect.fn("ChatGPTPlugin.refreshModels")(function* () {
-    //   const connection = source
-    //   const credential =
-    //     connection?.type === "credential"
-    //       ? (yield* credentials.get(Credential.ID.make(connection.id)))?.value
-    //       : undefined
-    //   if (credential?.type !== "oauth" || credential.methodID !== methodID || credential.expires <= Date.now() + 60_000)
-    //     return
-    //   const metadata = Option.getOrUndefined(decodeMetadata(credential.metadata))
-    //   if (!metadata) return
-    //   const models = yield* fetchModels(credential.access, ctx.app).pipe(
-    //     Effect.timeout(15_000),
-    //     Effect.catch(() => Effect.logWarning("failed to refresh ChatGPT models").pipe(Effect.as(undefined))),
-    //   )
-    //   if (!models) return
-    //   yield* loading.withPermit(
-    //     Effect.gen(function* () {
-    //       if (
-    //         IntegrationConnection.key(connection) !== IntegrationConnection.key(source) ||
-    //         IntegrationConnection.key(connection) !==
-    //           IntegrationConnection.key(yield* ctx.integration.connection.active(integrationID))
-    //       )
-    //         return
-    //       if (JSON.stringify(models) === JSON.stringify(available)) return
-    //       yield* ctx.storage.set(modelCacheKey(metadata.clientID), models)
-    //       available = models
-    //       yield* ctx.provider.reload()
-    //     }),
-    //   )
-    // })
-    // .pipe(Effect.andThen(refreshModels().pipe(Effect.forkScoped, Effect.asVoid)))
     const reload = () => loading.withPermit(load().pipe(Effect.andThen(ctx.provider.reload())))
     yield* bus.subscribe([Credential.Event.Switched, Credential.Event.Updated]).pipe(
       Stream.filter(
@@ -404,8 +358,6 @@ export const ChatGPTPlugin = define({
       Stream.runForEach(reload),
       Effect.forkScoped({ startImmediately: true }),
     )
-    // yield* refreshModels().pipe(Effect.forkScoped)
-    // yield* Effect.sleep(Duration.minutes(15)).pipe(Effect.andThen(refreshModels), Effect.forever, Effect.forkScoped)
   }),
 } satisfies PluginInternal.InternalPlugin)
 
@@ -476,58 +428,6 @@ export function revoke(value: Credential.OAuth, app: App.Info, url = revokeURL) 
       Effect.timeout("5 seconds"),
     )
   })
-}
-
-export function fetchModels(token: string, app: App.Info, baseURL = resource) {
-  return Effect.gen(function* () {
-    const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-    const response = yield* http.execute(
-      HttpClientRequest.get(`${baseURL}/models`).pipe(
-        HttpClientRequest.bearerToken(token),
-        HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
-      ),
-    )
-    const data = yield* HttpClientResponse.schemaBodyJson(RemoteModels)(response)
-    const models = data.models.filter((model) => model.visibility === "list" && model.supported_in_api)
-    if (!models.length) return yield* Effect.fail(new Error("No ChatGPT models are available for this account."))
-    return models
-  })
-}
-
-export function deriveModels(remote: ReadonlyArray<RemoteModel>, existing: ReadonlyArray<Model.Info>) {
-  const byID = new Map(remote.map((model) => [model.slug, model]))
-  const known = new Set(existing.map((model) => model.id))
-  return [
-    ...existing.flatMap((model) => {
-      const found = byID.get(model.modelID)
-      return found ? [deriveModel(found, model)] : []
-    }),
-    ...remote
-      .filter((model) => !known.has(Model.ID.make(model.slug)))
-      .map((model) => deriveModel(model, Model.Info.default(Provider.ID.openai, Model.ID.make(model.slug)))),
-  ]
-}
-
-function deriveModel(remote: RemoteModel, previous: Model.Info): Model.Info {
-  return {
-    ...previous,
-    name: previous.id === previous.modelID ? remote.display_name : previous.name,
-    package: previous.package ?? "@opencode/ai/providers/openai",
-    capabilities: {
-      ...previous.capabilities,
-      input: remote.input_modalities.filter((modality) => modality === "text" || modality === "image"),
-    },
-    variants: [
-      ...previous.variants.filter((variant) => typeof variant.settings?.reasoningEffort !== "string"),
-      ...(remote.supported_reasoning_levels ?? []).map(
-        ({ effort }) =>
-          previous.variants.find(
-            (variant) => variant.id === effort && variant.settings?.reasoningEffort === effort,
-          ) ?? { id: Model.VariantID.make(effort), settings: { reasoningEffort: effort } },
-      ),
-    ],
-    limit: { context: remote.context_window, output: previous.limit.output },
-  }
 }
 
 export function verifyIDToken(

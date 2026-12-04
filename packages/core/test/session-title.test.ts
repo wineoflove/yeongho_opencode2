@@ -1,9 +1,9 @@
+import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
 import {
   AIError,
   InvalidRequestError,
-  LLMClient,
-  LLMEvent,
+  StreamEvent,
   LanguageModel,
   Message,
   SystemPart,
@@ -14,7 +14,7 @@ import { OpenAIChat, OpenAIResponses } from "@opencode/ai/protocols"
 import { Agent } from "@opencode/core/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { SessionEvent } from "@opencode/core/session/event"
@@ -73,10 +73,9 @@ const providerRejected = (input: { readonly message: string }) =>
 
 const successfulTitle = () =>
   Stream.make(
-    LLMEvent.textDelta({ id: "title", text: "Generated Title\n" }),
-    LLMEvent.stepFinish({
-      index: 0,
-      reason: { normalized: "stop" },
+    StreamEvent.textDelta({ id: "title", text: "Generated Title\n" }),
+    StreamEvent.finish({
+      reason: "stop",
       usage: {
         inputTokens: 15,
         outputTokens: 6,
@@ -86,12 +85,9 @@ const successfulTitle = () =>
         reasoningTokens: 2,
       },
     }),
-    LLMEvent.finish({
-      reason: { normalized: "stop" },
-    }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<LLMEvent, AIError> = successfulTitle
-const client = Layer.mock(LLMClient.Service)({
+let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+const client = TestAI.layer({
   stream: (request: LLMRequest) =>
     Stream.suspend(() => {
       requests.push(request)
@@ -145,7 +141,7 @@ const it = testEffect(
       AccountPool.node,
     ]),
     [
-      llmClient.replace(client),
+      aiClient.replace(client),
       Model.node.replace(smallModels),
       SessionRunnerModel.node.replace(models),
       Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
@@ -273,8 +269,8 @@ it.effect("keeps the title unchanged and pauses the pool when a title stream is 
     binding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_filtered_title") }
     titleStream = () =>
       Stream.make(
-        LLMEvent.textDelta({ id: "title", text: "Must not be saved" }),
-        LLMEvent.finish({ reason: { normalized: "content-filter" } }),
+        StreamEvent.textDelta({ id: "title", text: "Must not be saved" }),
+        StreamEvent.finish({ reason: "content-filter" }),
       )
     const store = yield* SessionStore.Service
     const before = yield* store.get(sessionID)
@@ -339,7 +335,7 @@ it.effect("generates a title from the sole user message and renames the session"
     yield* title.generate(sessionID)
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.headers).toEqual({
+    expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": sessionID,
       "x-session-affinity": sessionID,
       "X-Session-Id": sessionID,
@@ -348,7 +344,7 @@ it.effect("generates a title from the sole user message and renames the session"
       "x-opencode-session": sessionID,
       "x-opencode-client": "opencode",
     })
-    expect(requests[0]?.promptCacheKey).toBe(sessionID)
+    expect(requests[0]?.affinity).toBe(sessionID)
     expect(requests[0]?.tools).toEqual([])
     expect(requests[0]?.system.map((part) => part.text)).toEqual(["You are a title generator."])
     expect(JSON.stringify(requests[0]?.messages)).toContain("Help me debug the failing build")
@@ -789,8 +785,8 @@ for (const [prefix, stored] of [
       yield* enableTitleAgent
       titleStream = () =>
         Stream.make(
-          LLMEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
-          LLMEvent.finish({ reason: { normalized: "stop" } }),
+          StreamEvent.textDelta({ id: "title", text: `${"a".repeat(prefix)}😀${"b".repeat(20)}` }),
+          StreamEvent.finish({ reason: "stop" }),
         )
       const sessionID = Session.ID.make(`ses_title_emoji_${prefix}`)
       yield* insertSession(sessionID)

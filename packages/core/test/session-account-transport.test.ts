@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { ai, Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
+import { AI, ai, Message } from "@opencode/ai/effect"
+import { RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
 import { configure } from "@opencode/ai/providers/openai"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -25,9 +25,11 @@ const selectedModel = (baseURL: string, account: string) => {
   return configure({
     baseURL,
     apiKey: credential.access,
-    headers: ModelCredential.headers(Integration.ID.make("openai"), credential, {
-      "ChatGPT-Account-Id": "global-stale",
-    }),
+    http: {
+      headers: ModelCredential.headers(Integration.ID.make("openai"), credential, {
+        "ChatGPT-Account-Id": "global-stale",
+      }),
+    },
   }).responses("gpt-fixture")
 }
 
@@ -70,7 +72,7 @@ test("real Responses sockets change account affinity without reusing the other a
       yield* Effect.gen(function* () {
         const transport = yield* SessionModelTransport.Service
         const executor = transport.bind(Session.ID.make("ses_account_transport"))
-        const client = LLMClient.layer.pipe(
+        const client = AI.layer.pipe(
           Layer.provide(
             Layer.succeed(
               RequestExecutor.Service,
@@ -79,10 +81,10 @@ test("real Responses sockets change account affinity without reusing the other a
           ),
         )
         const baseURL = server.url.replace(/^ws/, "http").replace(/responses$/, "")
-        const first = yield* LLMClient.Service.use((llm) =>
+        const first = yield* AI.Service.use((llm) =>
           llm.generate(ai.request({ model: selectedModel(baseURL, "A"), prompt: "First" }), { webSocket: executor }),
         ).pipe(Effect.provide(client))
-        const second = yield* LLMClient.Service.use((llm) =>
+        const second = yield* AI.Service.use((llm) =>
           llm.generate(
             ai.request({
               model: selectedModel(baseURL, "B"),
@@ -91,7 +93,7 @@ test("real Responses sockets change account affinity without reusing the other a
             { webSocket: executor },
           ),
         ).pipe(Effect.provide(client))
-        yield* LLMClient.Service.use((llm) =>
+        yield* AI.Service.use((llm) =>
           llm.generate(
             ai.request({
               model: selectedModel(baseURL, "A"),
@@ -155,13 +157,11 @@ test("a rejected WebSocket upgrade uses the same selected account for HTTP fallb
         const transport = yield* SessionModelTransport.Service
         const executor = transport.bind(Session.ID.make("ses_account_fallback"))
         const model = selectedModel(server.url.replace(/^ws/, "http").replace(/responses$/, ""), "B")
-        const client = LLMClient.layer.pipe(
-          Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
-        )
-        const result = yield* LLMClient.Service.use((llm) =>
+        const client = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))))
+        const result = yield* AI.Service.use((llm) =>
           llm.generate(ai.request({ model, prompt: "Fallback" }), { webSocket: executor }),
         ).pipe(Effect.provide(client))
-        expect(result.text).toBe("Fallback reply")
+        expect(Message.text(result.message)).toBe("Fallback reply")
         expect(server.state.headers).toHaveLength(2)
         expect(server.state.headers.map((headers) => [headers.authorization, headers["chatgpt-account-id"]])).toEqual([
           ["Bearer fixture-token-B", "B"],

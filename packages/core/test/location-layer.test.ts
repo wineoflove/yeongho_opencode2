@@ -53,9 +53,10 @@ import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
-import { LLMClient, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
 
 const it = testEffect(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, LocationServiceMap.node]), [
@@ -78,7 +79,7 @@ const hiddenIt = testEffect(
 )
 const activityLocations = Layer.effect(
   LocationServiceMap.Service,
-  LocationServiceMap.make(
+  makeLocationServiceMap(
     (ref) =>
       // LocationActivity reads each location's config during its sweep.
       // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
@@ -178,8 +179,8 @@ describe("LocationServiceMap", () => {
                   system: [SystemPart.make("fixture")],
                   messages: [Message.user("fixture")],
                 })
-                yield* LLMClient.Service.use((llm) => llm.generate(prepared.request, prepared.options)).pipe(
-                  Effect.provide(LLMClient.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+                yield* AI.Service.use((llm) => llm.generate(prepared.request, prepared.options)).pipe(
+                  Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
                 )
               }
             }).pipe(

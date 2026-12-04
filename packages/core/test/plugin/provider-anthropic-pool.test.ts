@@ -100,7 +100,7 @@ for (const status of [200, 400, 403]) {
             method: "POST",
             url: "http://127.0.0.1:1/v1/messages",
             body: "{}",
-            headers: Headers.fromInput(resolved.model.options?.headers),
+            headers: Headers.fromInput(resolved.model.options?.http?.headers),
           })
           expect(Object.hasOwn(headers, "x-api-key")).toBe(false)
           expect(headers["anthropic-beta"]?.split(",")).toContain("oauth-2025-04-20")

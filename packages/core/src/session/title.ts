@@ -1,7 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { AIError, LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -9,7 +9,7 @@ import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { llmClient } from "../effect/app-node-platform.js"
+import { aiClient } from "../effect/app-node-platform.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
@@ -58,7 +58,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
-    const llm = yield* LLMClient.Service
+    const llm = yield* AI.Service
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
@@ -115,20 +115,17 @@ export const layer = Layer.effect(
       const operation = llm.stream(request, prepared.options).pipe(
         Stream.runForEach((event) => {
           // Responses can classify a text block only when it ends; filter after the stream completes.
-          if (LLMEvent.is.textStart(event) || LLMEvent.is.textDelta(event) || LLMEvent.is.textEnd(event)) {
+          if (event.type === "text-start" || event.type === "text-delta" || event.type === "text-end") {
             const phase = event.providerMetadata?.[metadataKey]?.phase
             if (phase === "commentary") commentary.add(event.id)
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
-          if (LLMEvent.is.textDelta(event)) chunks.push({ id: event.id, text: event.text })
-          if (LLMEvent.is.stepFinish(event)) {
+          if (event.type === "text-delta") chunks.push({ id: event.id, text: event.text })
+          if (event.type === "finish") {
             const step = SessionUsage.record(event.usage, model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }
-          if (
-            (LLMEvent.is.stepFinish(event) || LLMEvent.is.finish(event)) &&
-            event.reason.normalized === "content-filter"
-          ) {
+          if (event.type === "finish" && event.reason === "content-filter") {
             failed = true
             if (model.accountBinding) return pools.reportFailure(model.accountBinding, "access-denied")
           }
@@ -234,7 +231,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
-    llmClient,
+    aiClient,
     SessionContext.node,
     SessionStore.node,
     Database.node,
