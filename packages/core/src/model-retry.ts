@@ -1,6 +1,6 @@
 export * as ModelRetry from "./model-retry.js"
 
-import { AIError, isRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Clock, Duration, Effect, Pull, Schedule } from "effect"
 
 interface Input {
@@ -96,7 +96,7 @@ export const retry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       const result = yield* Effect.result(effect)
       if (result._tag === "Success") return result.success
       if (!(result.failure instanceof AIError)) return yield* Effect.fail(result.failure)
-      const decision = yield* decide({ cause: result.failure, retry: isRetryable(result.failure) })
+      const decision = yield* decide({ cause: result.failure, retry: result.failure.isRetryable })
       if (!decision?.retry) return yield* Effect.fail(result.failure)
       yield* Effect.sleep(Duration.millis(decision.delay))
     }

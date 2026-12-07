@@ -1,5 +1,6 @@
 import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { openai } from "@opencode/ai/providers/openai"
+import { Api } from "@opencode/ai/internal"
 import { AccountPool } from "@opencode/core/account-pool"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -131,17 +132,16 @@ export const setup = Effect.fnUntraced(function* (pooled: boolean, mechanism: "s
       draft.enabled = true
     })
   })
-  const base = OpenAI.configure({ apiKey: "fixture-original", baseURL: "https://configured.invalid/v1" }).responses(
+  const base = openai({ apiKey: "fixture-original", baseURL: "https://configured.invalid/v1" }).model(
     "summary-model",
   )
+  const record = Api.record(base.api)
+  const endpointOnly: Api.Language = { ...record, compact: { endpoint: record.compact.endpoint } }
   const model = {
     ...SessionRunnerModel.resolved(
       LanguageModel.update(base, {
         provider: "test",
-        route:
-          mechanism === "endpoint"
-            ? base.route.with({ compact: { endpoint: base.route.compact.endpoint } })
-            : base.route,
+        api: mechanism === "endpoint" ? endpointOnly : base.api,
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },

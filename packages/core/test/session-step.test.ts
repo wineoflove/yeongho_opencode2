@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { ai, CompactionPart, LanguageModel, StreamEvent, Message } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -28,7 +28,7 @@ import { Integration } from "@opencode/core/integration"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { asc, eq } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(
@@ -45,7 +45,10 @@ it.effect("pooled step refuses a checkpoint introduced after preparation before 
   Effect.gen(function* () {
     const llm = yield* TestLLM.Test
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "fixture", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "fixture", provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 1000, output: 100 },
@@ -63,6 +66,7 @@ it.effect("pooled step refuses a checkpoint introduced after preparation before 
         isLocationClosed: () => false,
         recoverContinuation: false,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
         retry: () => Effect.succeed({ retry: false }),
         model: {
           ...model,
@@ -145,7 +149,10 @@ for (const fixture of [
           })
           .run()
         const model = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: "test-model", provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             limit: { context: 100_000, output: 1_000 },
@@ -209,6 +216,7 @@ for (const fixture of [
               Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
             recoverContinuation: true,
             recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
@@ -275,7 +283,11 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -309,6 +321,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       retry: () => Effect.succeed({ retry: false }),
       recoverContinuation: true,
       recoverOverflow: Effect.succeed(false),
+      recoverSignature: Effect.succeed(false),
     })
 
     const message = yield* db
@@ -327,6 +340,7 @@ const stopTwoTools = (how: {
   reason: "user" | "shutdown" | undefined
   locationClosed: boolean
   handoffPrepared?: boolean
+  codeModeHandoffPrepared?: boolean
   // What the cooperative tool does once asked to stop; by default it fails with its partial output.
   stopped?: Effect.Effect<never, Permission.DeclinedError>
 }) =>
@@ -353,7 +367,11 @@ const stopTwoTools = (how: {
       .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
       .run()
     const model = SessionRunnerModel.resolved(
-      LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         limit: { context: 100_000, output: 1_000 },
@@ -377,6 +395,7 @@ const stopTwoTools = (how: {
         isLocationClosed: () => how.locationClosed,
         interruption: () => how.reason,
         handoffPrepared: () => how.handoffPrepared === true,
+        codeModeHandoffPrepared: () => how.codeModeHandoffPrepared === true,
         sessionID,
         assistantMessageID,
         agent: Agent.defaultID,
@@ -404,6 +423,7 @@ const stopTwoTools = (how: {
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
         recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.forkChild({ startImmediately: true }))
     yield* Deferred.await(listening)
@@ -484,6 +504,107 @@ it.live("classifies what a tool raises while the user's stop settles it: a defec
   }),
 )
 
+// A permission decline must stop the tools still running beside it, not wait for them to finish on their own.
+it.live("stops a running sibling tool when another tool's permission is declined", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-running", name: "test", input: {} }),
+        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+      ),
+    )
+    const running = yield* Deferred.make<void>()
+    let interrupted = false
+    const outcome = yield* steps
+      .attempt({
+        isLocationClosed: () => false,
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run two tools" }),
+          options: {},
+          // Like a shell command the user approved: it runs until something stops it.
+          executeTool: (input) =>
+            input.call.id === "call-running"
+              ? Deferred.succeed(running, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() =>
+                    Effect.sync(() => {
+                      interrupted = true
+                    }),
+                  ),
+                )
+              : Deferred.await(running).pipe(Effect.andThen(Effect.fail(new Permission.DeclinedError()))),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit, Effect.timeoutOption("2 seconds"))
+    // The decline arrives while the sibling runs, so the step must stop it instead of waiting for it.
+    expect(Option.isSome(outcome)).toBe(true)
+    expect(interrupted).toBe(true)
+    expect(outcome.pipe(Option.match({ onNone: () => false, onSome: Exit.hasInterrupts }))).toBe(true)
+    const [message] = yield* SessionHistory.withParts(
+      db,
+      yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
+    )
+    expect(message?.data).toMatchObject({
+      error: { type: "aborted", message: "Step interrupted" },
+      content: [
+        {
+          type: "tool",
+          id: "call-running",
+          state: { status: "error", error: { type: "aborted", message: "Tool execution interrupted" } },
+        },
+        {
+          type: "tool",
+          id: "call-declined",
+          state: { status: "error", error: { type: "aborted", message: "The user declined this tool call" } },
+        },
+      ],
+    })
+  }),
+)
+
 // Without a handoff nothing will take the calls over, so they settle here however the step was interrupted.
 for (const reason of ["shutdown", undefined] as const)
   it.live(
@@ -505,6 +626,89 @@ for (const reason of ["shutdown", undefined] as const)
       }),
   )
 
+// A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
+const declineOneTool = (how: { locationClosed: boolean }) =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const llm = yield* TestLLM.Test
+    const sessionID = Session.ID.create()
+    const assistantMessageID = SessionMessage.ID.create()
+    const steps = yield* SessionStep.make.pipe(
+      Effect.provide(
+        Layer.mock(Snapshot.Service)({
+          capture: () => Effect.succeed(undefined),
+          files: () => Effect.succeed([]),
+        }),
+      ),
+    )
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+    yield* db
+      .insert(SessionTable)
+      .values({ id: sessionID, project_id: Project.ID.global, slug: "step", directory: "/project", version: "test" })
+      .run()
+    const model = SessionRunnerModel.resolved(
+      LanguageModel.make({
+        id: "test-model",
+        provider: "test",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        limit: { context: 100_000, output: 1_000 },
+        cost: [],
+      },
+    )
+    yield* llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+      ),
+    )
+    const stops: string[] = []
+    const exit = yield* steps
+      .attempt({
+        isLocationClosed: () => how.locationClosed,
+        interruption: () => undefined,
+        stopReason: (reason) => Effect.sync(() => void stops.push(reason)),
+        sessionID,
+        assistantMessageID,
+        agent: Agent.defaultID,
+        model,
+        prepared: {
+          retry: () => Effect.void,
+          request: ai.request({ model: model.model, prompt: "Run a tool" }),
+          options: {},
+          executeTool: () => Effect.fail(new Permission.DeclinedError()),
+        },
+        retry: () => Effect.succeed({ retry: false }),
+        recoverContinuation: true,
+        recoverOverflow: Effect.succeed(false),
+        recoverSignature: Effect.succeed(false),
+      })
+      .pipe(Effect.exit)
+    return { exit, stops }
+  })
+
+it.live("records a decline as the user's stop before interrupting the step", () =>
+  Effect.gen(function* () {
+    const { exit, stops } = yield* declineOneTool({ locationClosed: false })
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(stops).toEqual(["user"])
+  }),
+)
+
+it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
+  Effect.gen(function* () {
+    const { exit, stops } = yield* declineOneTool({ locationClosed: true })
+    expect(Exit.isSuccess(exit)).toBe(true)
+    expect(stops).toEqual([])
+  }),
+)
+
 it.live("leaves an interrupted step as a crash would while the server hands its daemon over", () =>
   Effect.gen(function* () {
     const { exit, data, requests } = yield* stopTwoTools({
@@ -515,6 +719,24 @@ it.live("leaves an interrupted step as a crash would while the server hands its 
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(requests).toBe(1)
     // No step end and no settled call: the next server finds the calls unsettled.
+    expect(data).not.toHaveProperty("error")
+    expect(data).toMatchObject({
+      content: [
+        { type: "tool", id: "call-cooperative", state: { status: "running" } },
+        { type: "tool", id: "call-stuck", state: { status: "running" } },
+      ],
+    })
+  }),
+)
+
+it.live("leaves an interrupted step for the next server on a ticketless Code Mode handoff", () =>
+  Effect.gen(function* () {
+    const { exit, data } = yield* stopTwoTools({
+      reason: "shutdown",
+      locationClosed: false,
+      codeModeHandoffPrepared: true,
+    })
+    expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(data).not.toHaveProperty("error")
     expect(data).toMatchObject({
       content: [
@@ -557,7 +779,11 @@ for (const finish of ["stop", "content-filter"] as const) {
           })
           .run()
         const model = SessionRunnerModel.resolved(
-          LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+          LanguageModel.make({
+            id: "test-model",
+            provider: "test",
+            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+          }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
             limit: { context: 100_000, output: 1_000 },
@@ -599,6 +825,7 @@ for (const finish of ["stop", "content-filter"] as const) {
             retry: () => Effect.succeed({ retry: false }),
             recoverContinuation: true,
             recoverOverflow: Effect.succeed(false),
+            recoverSignature: Effect.succeed(false),
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(finish === "stop")

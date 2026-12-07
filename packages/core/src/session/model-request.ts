@@ -8,7 +8,7 @@ import {
   GenerationOptions,
   type GenerationOptionsFields,
   LanguageModel,
-  type LLM,
+  type LLMRequestInput,
   type LLMRequest,
   type Media,
   type MediaPart,
@@ -19,7 +19,7 @@ import {
   UserMessage,
   TextPart,
 } from "@opencode/ai/effect"
-import type { StreamOptions } from "@opencode/ai/route"
+import { Api, ProviderShared, type StreamOptions } from "@opencode/ai/internal"
 import type {
   SessionCompaction,
   SessionContext,
@@ -87,7 +87,7 @@ export interface Input {
   readonly tools?: Tool.Snapshot
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionRequestMessage>
-  readonly toolChoice?: LLM.LLMRequestInput["toolChoice"]
+  readonly toolChoice?: LLMRequestInput["toolChoice"]
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -112,7 +112,7 @@ export const baseTranscript = (input: {
   readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
 }) => {
-  const providerMetadataKey = input.model.model.route.providerMetadataKey ?? input.model.model.provider
+  const providerMetadataKey = Api.record(input.model.model.api).metadataKey ?? input.model.model.provider
   return {
     providerMetadataKey,
     system: [
@@ -322,7 +322,7 @@ export const layer = Layer.effect(
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
       ) as GenerationOptionsFields
-      const providerOptions = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
+      const native = Object.fromEntries(entries.filter(([k]) => !Object.hasOwn(GenerationOptions.fields, k)))
       const affinity = SessionAffinity.get(session)
       const base = ai.request({
         model: model.model,
@@ -357,10 +357,10 @@ export const layer = Layer.effect(
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
         toolChoice: input.toolChoice,
         ...generation,
-        providerOptions: Object.keys(providerOptions).length === 0 ? undefined : providerOptions,
+        native: Object.keys(native).length === 0 ? undefined : native,
       })
 
-      const baseURL = base.model.route.endpoint.baseURL
+      const baseURL = ProviderShared.baseURL(base.model)
       const modelHook = yield* withRequestAuth(
         hooks.trigger("session", "model.request", {
           ...scope,
@@ -369,13 +369,12 @@ export const layer = Layer.effect(
         }),
         model.requestAuth,
       )
-      const route =
-        modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
-          ? base.model.route.with({ endpoint: { baseURL: modelHook.baseURL } })
-          : base.model.route
       const request = {
         ...base,
-        model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
+        model:
+          modelHook.baseURL !== undefined && modelHook.baseURL !== baseURL
+            ? LanguageModel.update(base.model, { api: base.model.api.with({ baseURL: modelHook.baseURL }) })
+            : base.model,
         http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =

@@ -2,7 +2,7 @@ export * as ModelCredential from "./model-credential.js"
 
 import { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
-import { Auth } from "@opencode/ai/route"
+import { Auth } from "@opencode/ai/internal"
 import { Effect } from "effect"
 import { Headers } from "effect/http"
 

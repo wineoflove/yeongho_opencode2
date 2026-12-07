@@ -217,7 +217,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           agent: selected.agent,
           model: model.ref,
           hook: prepared.retry,
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         })
         if (!decision.retry) return yield* Effect.fail(cause)
         yield* Effect.sleep(Duration.millis(decision.delay))

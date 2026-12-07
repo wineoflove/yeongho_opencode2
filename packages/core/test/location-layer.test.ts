@@ -54,7 +54,7 @@ import { Integration } from "@opencode/core/integration"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
+import { RequestExecutor } from "@opencode/ai/internal"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
 

@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { DateTime, Effect } from "effect"
-import { OpenAIChat } from "@opencode/ai/protocols"
+import { LanguageModel } from "@opencode/ai/effect"
+import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
@@ -34,7 +35,10 @@ it.effect("keeps captured auth in deferred retries despite a different caller co
       time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
       location: Location.Ref.make({ directory: AbsolutePath.make("/fixture") }),
     })
-    const base = SessionRunnerModel.resolved(OpenAIChat.route.model({ id: "fixture", provider: "test" }), {
+    const base = SessionRunnerModel.resolved(LanguageModel.make({
+      id: "fixture", provider: "test",
+      api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    }), {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
       cost: [],
       limit: { context: 1000, output: 100 },

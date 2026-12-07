@@ -2,6 +2,7 @@ export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
 import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
+import { Api } from "@opencode/ai/internal"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Schema, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -66,6 +67,17 @@ export const layer = Layer.effect(
     const catalog = yield* Model.Service
     const pools = yield* AccountPool.Service
     const providers = yield* Provider.Service
+    // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
+    const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
+    // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
+    const unproject = yield* bus.project(SessionEvent.Renamed, (event) =>
+      Effect.sync(() =>
+        inFlight.get(event.data.sessionID)?.forEach((watch) => {
+          watch.renamed = true
+        }),
+      ),
+    )
+    yield* Effect.addFinalizer(() => unproject)
 
     const attempt = Effect.fn("SessionTitle.attempt")(function* (input: {
       readonly session: SessionSchema.Info
@@ -96,7 +108,7 @@ export const layer = Layer.effect(
         messages: [Message.user(input.text)],
       })
       if (prepared.event.result !== undefined) return prepared.event.result
-      const metadataKey = prepared.request.model.route.providerMetadataKey ?? prepared.request.model.provider
+      const metadataKey = Api.record(prepared.request.model.api).metadataKey ?? prepared.request.model.provider
       const model = configuredPool
         ? yield* models
             .resolve({ ...input.session, model: input.model.ref }, catalog.available, {
@@ -168,60 +180,70 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
     })
 
-    const generate = Effect.fn("SessionTitle.generate")(
-      function* (sessionID: SessionSchema.ID) {
-        const session = yield* store.get(sessionID)
-        if (!session) return
-        const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
-        if (!firstUser) return
-        const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
-        const text = currentTitle
-          ? yield* store.context(session.id).pipe(
-              Effect.map((messages) => {
-                const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
-                const recent = messages
-                  .flatMap((message) => {
-                    if (message.type === "user" && message.id !== firstUser.id) return [`User: ${message.text.trim()}`]
-                    if (message.type !== "assistant") return []
-                    const text = message.content
-                      .flatMap((part) => (part.type === "text" ? [part.text.trim()] : []))
-                      .filter(Boolean)
-                      .join("\n")
-                    return text ? [`Assistant: ${text}`] : []
-                  })
-                  .join("\n\n")
-                if (!recent) return conversationPrompt(original, currentTitle)
-                const prefix = `${original}\n\nRecent conversation:\n`
-                const budget = MAX_CONTEXT_LENGTH - conversationPrompt("", currentTitle).length - prefix.length
-                return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`, currentTitle)
-              }),
-              Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
-            )
-          : messagePrompt(firstUser.text)
-        const selection = yield* context.selectTitle(session)
-        if (!selection) return
-        const title =
-          (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
-          (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
-            ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
-            : undefined)
-        if (!title) return
-        const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
-        const current = yield* store.get(sessionID)
-        if (!current || current.title !== session.title || current.title === truncate(title)) return
-        yield* bus
-          .publish(
-            SessionEvent.Renamed,
-            {
-              sessionID: session.id,
-              title: truncate(title),
-            },
-            { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+    const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
+      const watch = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const watch = { renamed: false }
+          inFlight.set(sessionID, (inFlight.get(sessionID) ?? new Set()).add(watch))
+          return watch
+        }),
+        (watch) =>
+          Effect.sync(() => {
+            const watches = inFlight.get(sessionID)
+            watches?.delete(watch)
+            if (watches?.size === 0) inFlight.delete(sessionID)
+          }),
+      )
+      const session = yield* store.get(sessionID)
+      if (!session) return
+      const firstUser = yield* SessionHistory.firstUserMessage(db, session.id)
+      if (!firstUser) return
+      const currentTitle = session.title && !isUntitled(session) ? session.title : undefined
+      const text = currentTitle
+        ? yield* store.context(session.id).pipe(
+            Effect.map((messages) => {
+              const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
+              const recent = messages
+                .flatMap((message) => {
+                  if (message.type === "user" && message.id !== firstUser.id) return [`User: ${message.text.trim()}`]
+                  if (message.type !== "assistant") return []
+                  const text = message.content
+                    .flatMap((part) => (part.type === "text" ? [part.text.trim()] : []))
+                    .filter(Boolean)
+                    .join("\n")
+                  return text ? [`Assistant: ${text}`] : []
+                })
+                .join("\n\n")
+              if (!recent) return conversationPrompt(original, currentTitle)
+              const prefix = `${original}\n\nRecent conversation:\n`
+              const budget = MAX_CONTEXT_LENGTH - conversationPrompt("", currentTitle).length - prefix.length
+              return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`, currentTitle)
+            }),
+            Effect.orElseSucceed(() => messagePrompt(firstUser.text, currentTitle)),
           )
-          .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
-      },
-      Effect.catchTag("SessionTitle.PoolFailure", () => Effect.void),
-    )
+        : messagePrompt(firstUser.text)
+      const selection = yield* context.selectTitle(session)
+      if (!selection) return
+      const title =
+        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
+          : undefined)
+      if (!title) return
+      const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
+      const current = yield* store.get(sessionID)
+      if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
+      yield* bus
+        .publish(
+          SessionEvent.Renamed,
+          {
+            sessionID: session.id,
+            title: truncate(title),
+          },
+          { commit: (sequence) => (sequence === expectedSequence ? Effect.void : Effect.fail(new TitleChanged())) },
+        )
+        .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
+    }, Effect.scoped, Effect.catchTag("SessionTitle.PoolFailure", () => Effect.void))
     return Service.of({ generate })
   }),
 )

@@ -1,6 +1,7 @@
 import { expect, spyOn } from "bun:test"
 import { Effect, Layer } from "effect"
 import { ai } from "@opencode/ai/effect"
+import { Api, Auth } from "@opencode/ai/internal"
 import { Headers } from "effect/http"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -95,7 +96,7 @@ for (const status of [200, 400, 403]) {
       const tokens = yield* Effect.forEach(status === 200 ? [0, 1, 2] : [0, 1], () =>
         Effect.gen(function* () {
           const resolved = yield* resolve()
-          const headers = yield* resolved.model.route.auth.apply({
+          const headers = yield* Auth.fromAuthentication(Api.record(resolved.model.api).auth).apply({
             request: ai.request({ model: resolved.model, prompt: "Fixture" }),
             method: "POST",
             url: "http://127.0.0.1:1/v1/messages",
@@ -122,7 +123,7 @@ for (const status of [200, 400, 403]) {
           { options: undefined, token: stored.value.access },
         ]) {
           const resolved = yield* resolver.resolveModel(entry.model, undefined, selection.options)
-          const headers = yield* resolved.model.route.auth.apply({
+          const headers = yield* Auth.fromAuthentication(Api.record(resolved.model.api).auth).apply({
             request: ai.request({ model: resolved.model, prompt: "Fixture" }),
             method: "POST",
             url: "http://127.0.0.1:1/v1/messages",

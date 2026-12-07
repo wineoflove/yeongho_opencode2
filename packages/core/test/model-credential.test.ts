@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { ModelCredential } from "@opencode/core/model-credential"
-import { Auth } from "@opencode/ai/route"
+import { Auth } from "@opencode/ai/internal"
 import { Effect } from "effect"
 import { Headers } from "effect/http"
 

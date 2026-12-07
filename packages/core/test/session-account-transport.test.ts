@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { AI, ai, Message } from "@opencode/ai/effect"
-import { RequestExecutor, WebSocketTransport } from "@opencode/ai/route"
-import { configure } from "@opencode/ai/providers/openai"
+import { RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
+import { openai } from "@opencode/ai/providers/openai"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { ModelCredential } from "@opencode/core/model-credential"
@@ -22,15 +22,13 @@ const selectedModel = (baseURL: string, account: string) => {
     expires: 1,
     metadata: { accountID: account },
   })
-  return configure({
+  return openai({
     baseURL,
     apiKey: credential.access,
-    http: {
-      headers: ModelCredential.headers(Integration.ID.make("openai"), credential, {
-        "ChatGPT-Account-Id": "global-stale",
-      }),
-    },
-  }).responses("gpt-fixture")
+    headers: ModelCredential.headers(Integration.ID.make("openai"), credential, {
+      "ChatGPT-Account-Id": "global-stale",
+    }),
+  }).model("gpt-fixture")
 }
 
 test("real Responses sockets change account affinity without reusing the other account checkpoint", async () => {
