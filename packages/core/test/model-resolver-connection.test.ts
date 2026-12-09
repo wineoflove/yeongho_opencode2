@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { ai } from "@opencode/ai/effect"
-import { Api, Auth } from "@opencode/ai/internal"
+import { ApiInternal, RequestCredential } from "@opencode/ai/internal"
 import { Headers } from "effect/http"
 import { Effect, Layer } from "effect"
 import { AISDK } from "@opencode/core/aisdk"
@@ -212,7 +212,7 @@ function fixture(
 }
 
 const authorization = (resolved: ModelResolver.Resolved) =>
-  Auth.fromAuthentication(Api.record(resolved.model.api).auth).apply({
+  RequestCredential.resolve(ApiInternal.internal(resolved.model.api).auth, resolved.model.auth).apply({
     request: ai.request({ model: resolved.model, prompt: "Fixture" }),
     method: "POST",
     url: "http://127.0.0.1:1/v1/chat/completions",

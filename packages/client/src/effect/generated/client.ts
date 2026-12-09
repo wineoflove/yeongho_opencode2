@@ -103,6 +103,10 @@ import type {
   ExperimentalSessionReportOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionContextUsageInput,
+  ExperimentalSessionContextUsageOutput,
+  ExperimentalSessionContextRawInput,
+  ExperimentalSessionContextRawOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -919,6 +923,30 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionContextUsage =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionContextUsageInput) =>
+    preserveEffect<ExperimentalSessionContextUsageOutput>()(
+      raw["session.contextUsage"]({
+        params: { sessionID: input["sessionID"] },
+        query: { topItems: input["topItems"], includeText: input["includeText"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionContextRaw =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionContextRawInput) =>
+    preserveEffect<ExperimentalSessionContextRawOutput>()(
+      raw["session.contextRaw"]({
+        params: { sessionID: input["sessionID"] },
+        query: { includePrompt: input["includePrompt"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
     preserveEffect<ExperimentalSessionInstructionsEntryListOutput>()(
@@ -965,6 +993,8 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   skill: EndpointExperimentalSessionSkill(raw),
   report: EndpointExperimentalSessionReport(raw),
   wait: EndpointExperimentalSessionWait(raw),
+  contextUsage: EndpointExperimentalSessionContextUsage(raw),
+  contextRaw: EndpointExperimentalSessionContextRaw(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),
@@ -1857,6 +1887,7 @@ const EndpointExperimentalArtifactsCreate =
           files: input["files"],
           entry: input["entry"],
           provider: input["provider"],
+          visibility: input["visibility"],
           sessionID: input["sessionID"],
         },
       }).pipe(Effect.mapError(mapClientError)),

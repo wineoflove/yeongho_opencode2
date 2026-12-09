@@ -1,14 +1,14 @@
 import { LanguageModel, type LLMRequest } from "@opencode/ai/effect"
-import { Api } from "@opencode/ai/internal"
+import { ApiInternal } from "@opencode/ai/internal"
 import type { ModelResolver } from "../model-resolver.js"
 
 export function bindRequestModel(request: LLMRequest, selected: ModelResolver.Resolved): LLMRequest {
   return {
     ...request,
     model: LanguageModel.update(selected.model, {
-      api: Api.record(selected.model.api).with({
-        baseURL: Api.record(request.model.api).baseURL,
-        query: Api.record(request.model.api).query,
+      api: ApiInternal.internal(selected.model.api).with({
+        baseURL: request.model.api.baseURL,
+        query: ApiInternal.internal(request.model.api).query,
       }),
     }),
     http: {
