@@ -1,20 +1,21 @@
 import { expect, test } from "bun:test"
 import { ai, LanguageModel } from "@opencode/ai/effect"
-import { ApiInternal, Auth } from "@opencode/ai/internal"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ApiInternal, Auth, AuthSource, RequestCredential } from "@opencode/ai/internal"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { bindRequestModel } from "@opencode/core/session/request-model-binding"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 
 test("rebinding strips captured account headers from http without dropping non-auth transport settings", () => {
   const previous = LanguageModel.make({
     id: "previous", provider: "test",
-    api: OpenAIChat.api.with({ baseURL: "https://hook.invalid/v1", query: { fixture: "preserved" } }),
+    api: ChatCompletions.with({ baseURL: "https://hook.invalid/v1", query: { fixture: "preserved" } }),
   })
   const auth = Auth.bearer("fixture-selected")
   const selected = SessionRunnerModel.resolved(
     LanguageModel.make({
       id: "selected", provider: "test",
-      api: OpenAIChat.api.with({ baseURL: "https://selected.invalid/v1", auth }),
+      api: ChatCompletions.with({ baseURL: "https://selected.invalid/v1" }),
+      auth: AuthSource.custom(auth),
     }),
     {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -43,7 +44,7 @@ test("rebinding strips captured account headers from http without dropping non-a
   expect(Object.hasOwn(rebound.model.api, "query")).toBe(false)
   expect(rebound.model.api.baseURL).toBe("https://hook.invalid/v1")
   expect(ApiInternal.internal(rebound.model.api).query).toEqual({ fixture: "preserved" })
-  expect(ApiInternal.internal(rebound.model.api).auth).toBe(auth)
+  expect(RequestCredential.resolve(ApiInternal.internal(rebound.model.api).auth, rebound.model.auth)).toBe(auth)
   expect(rebound.http).toEqual({ headers: { "x-hook": "preserved" }, timeout: { total: 1000 } })
   expect(request.http?.headers?.Authorization).toBe("Bearer fixture-previous")
 })

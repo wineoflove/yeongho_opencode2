@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { AI, ai, Message } from "@opencode/ai/effect"
-import { RequestExecutor, WebSocketTransport } from "@opencode/ai/internal"
+import { WebSocketTransport } from "@opencode/ai/internal"
 import { openai } from "@opencode/ai/providers/openai"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -10,7 +10,7 @@ import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructo
 import { Session } from "@opencode/schema/session"
 import { Effect, Layer, Schema } from "effect"
 import { Socket } from "effect/socket"
-import { FetchHttpClient } from "effect/http"
+import { FetchHttpClient, HttpClient } from "effect/http"
 import { makeWebSocketServer } from "./lib/websocket-server"
 
 const selectedModel = (baseURL: string, account: string) => {
@@ -73,8 +73,8 @@ test("real Responses sockets change account affinity without reusing the other a
         const client = AI.layer.pipe(
           Layer.provide(
             Layer.succeed(
-              RequestExecutor.Service,
-              RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP fallback") }),
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("Unexpected HTTP fallback")),
             ),
           ),
         )
@@ -155,7 +155,7 @@ test("a rejected WebSocket upgrade uses the same selected account for HTTP fallb
         const transport = yield* SessionModelTransport.Service
         const executor = transport.bind(Session.ID.make("ses_account_fallback"))
         const model = selectedModel(server.url.replace(/^ws/, "http").replace(/responses$/, ""), "B")
-        const client = AI.layer.pipe(Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))))
+        const client = AI.layer.pipe(Layer.provide(FetchHttpClient.layer))
         const result = yield* AI.Service.use((llm) =>
           llm.generate(ai.request({ model, prompt: "Fallback" }), { webSocket: executor }),
         ).pipe(Effect.provide(client))

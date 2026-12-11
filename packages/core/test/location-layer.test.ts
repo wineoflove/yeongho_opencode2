@@ -54,7 +54,6 @@ import { Integration } from "@opencode/core/integration"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
 
@@ -180,7 +179,7 @@ describe("LocationServiceMap", () => {
                   messages: [Message.user("fixture")],
                 })
                 yield* AI.Service.use((llm) => llm.generate(prepared.request, prepared.options)).pipe(
-                  Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer), Layer.fresh)),
+                  Effect.provide(AI.layer.pipe(Layer.fresh)),
                 )
               }
             }).pipe(

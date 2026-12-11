@@ -1,7 +1,7 @@
 import { expect, spyOn } from "bun:test"
 import { Effect, Layer } from "effect"
 import { ai } from "@opencode/ai/effect"
-import { ApiInternal, ProviderShared, RequestCredential } from "@opencode/ai/internal"
+import { ApiInternal, RequestCredential } from "@opencode/ai/internal"
 import { Headers } from "effect/http"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -82,7 +82,7 @@ for (const method of ["chatgpt-headless", "chatgpt-token-sharing"]) {
       const headers = yield* Effect.forEach([0, 1, 2, 3], () =>
         Effect.gen(function* () {
           const resolved = yield* resolver.resolveModel(entry.model, undefined, { useAccountPool: true })
-          expect(ProviderShared.baseURL(resolved.model)).toBe(
+          expect(resolved.model.api.baseURL).toBe(
             method === "chatgpt-headless" ? "https://chatgpt.com/backend-api/codex" : "https://api.openai.com/v1",
           )
           return yield* RequestCredential.resolve(

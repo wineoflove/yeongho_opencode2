@@ -11,18 +11,11 @@ import {
   type ImageModel,
   type VideoModel,
 } from "@opencode/ai/effect"
-import {
-  Api,
-  ApiInternal,
-  AuthSource,
-  mergeTransport,
-  ProviderShared,
-  RequestCredential,
-  type ProviderPackage,
-} from "@opencode/ai/internal"
+import { ApiInternal, AuthSource, RequestCredential } from "@opencode/ai/internal"
 import { Context, Effect, Layer, Option, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
 import { Credential } from "./credential.js"
+import { Identity } from "./identity.js"
 import { Integration } from "./integration.js"
 import { Capabilities, Compatibility, ID, Info, Model, Ref, VariantID } from "./model.js"
 import type { RuntimeInfo } from "./model.js"
@@ -232,7 +225,7 @@ export const withVariant = (
 }
 
 export interface Dependencies {
-  readonly loadPackage?: (specifier: string) => Effect.Effect<ProviderPackage.Definition, Provider.LoadError>
+  readonly loadPackage?: (specifier: string) => Effect.Effect<Provider.Package, Provider.LoadError>
   readonly loadAISDK?: (model: RuntimeInfo) => Effect.Effect<LanguageModel, AISDK.InitError>
 }
 
@@ -289,36 +282,35 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     try: () => module.model(resolved.modelID ?? resolved.id, settings),
     catch: (cause) => constructionError(resolved, cause),
   })
-  // Packages check their settings and read the environment when the base URL is read; read it now so a misconfigured
-  // model fails here, before any step runs.
-  const api = yield* Api.resolveBaseURL(built).pipe(Effect.mapError((cause) => constructionError(resolved, cause)))
-  const runtime = api === built.api ? built : LanguageModel.update(built, { api })
   return yield* Effect.try({
     try: () => {
       const timeouts = Provider.timeouts(configured, resolved.family)
-      const sourceAuth = RequestCredential.resolve(ApiInternal.internal(runtime.api).auth, runtime.auth)
+      const sourceAuth = RequestCredential.resolve(ApiInternal.internal(built.api).auth, built.auth)
       const auth = ModelCredential.auth(Provider.packageName(resolved.package), credential, sourceAuth)
       const base = resolved.compatibility
-        ? capabilities(runtime.capabilities, resolved.compatibility)
-        : runtime.capabilities
-      return LanguageModel.update(runtime, {
+        ? capabilities(built.capabilities, resolved.compatibility)
+        : built.capabilities
+      return LanguageModel.update(built, {
         ...(auth === sourceAuth ? {} : { auth: AuthSource.custom(auth) }),
         provider: resolved.canonical ?? resolved.providerID,
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
-        capabilities: { ...base, tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] } },
+        capabilities: {
+          ...base,
+          tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] },
+          ...(model.capabilities.temperature === undefined ? {} : { temperature: model.capabilities.temperature }),
+        },
         compatibility: resolved.compatibility
-          ? Object.assign({}, runtime.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
-          : runtime.compatibility,
+          ? Object.assign({}, built.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
+          : built.compatibility,
         // Timeouts and body encoding are transport policy, so they land on the model's options instead of package settings.
         options: {
-          ...runtime.options,
-          ...mergeTransport(runtime.options, {
-            http: {
-              timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-              encoding: defaultEncoding(resolved, configured, ProviderShared.baseURL(runtime)),
-              tls: Provider.tls(configured),
-            },
-          }),
+          ...built.options,
+          http: {
+            ...built.options?.http,
+            timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
+            encoding: defaultEncoding(resolved, configured, built.api.baseURL),
+            tls: Provider.tls(configured),
+          },
         },
       })
     },
@@ -420,12 +412,13 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
   if (!is(adapted)) return yield* unsupported(resolved)
   return {
     ...adapted,
-    transport: mergeTransport(adapted.transport, {
+    transport: {
       http: {
+        ...adapted.transport?.http,
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
         tls: Provider.tls(configured),
       },
-    }),
+    },
   }
 })
 
@@ -563,6 +556,7 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const credentials = Option.getOrUndefined(yield* Effect.serviceOption(Credential.Service))
     const pools = Option.getOrUndefined(yield* Effect.serviceOption(AccountPool.Service))
+    const identities = yield* Identity.Service
     const npm = yield* Npm.Service
     const aisdk = yield* AISDK.Service
     const dependencies: Dependencies = {
@@ -585,6 +579,22 @@ export const layer = Layer.effect(
       const provider = definition ? definition.provider : yield* providers.get(selected.providerID)
       if (bound && !catalog && (!options?.allowHiddenModel || provider?.settings?.accountPool !== undefined))
         return yield* new Integration.AuthorizationError({ cause: "Requested catalog entry is unavailable" })
+      const authorized = <A>(effect: Effect.Effect<A, Identity.Error>) =>
+        effect.pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
+      const named = provider?.experimental?.identity
+      const accountBound =
+        options?.credentialID !== undefined ||
+        (options?.useAccountPool && provider?.settings?.accountPool !== undefined)
+      if (accountBound && named !== undefined)
+        return yield* new Integration.AuthorizationError({
+          cause: "An identity-authenticated provider cannot use an account-bound request",
+        })
+      const selectedVariant = yield* withVariant(catalogModel, variant)
+      if (accountBound && Identity.referenced(selectedVariant.headers).size > 0)
+        return yield* new Integration.AuthorizationError({
+          cause: "Identity headers cannot override an account-bound request",
+        })
+      const token = named === undefined ? undefined : yield* authorized(identities.token(named))
       const integrationID = provider?.integrationID ?? Integration.ID.make(selected.providerID)
       const pool =
         options?.useAccountPool && options.credentialID === undefined && provider?.settings?.accountPool !== undefined
@@ -612,7 +622,9 @@ export const layer = Layer.effect(
         ? (yield* integrations.get(integrationID))?.connections.find(
             (entry) => entry.type === "credential" && entry.id === credentialID,
           )
-        : yield* integrations.connection.active(integrationID)
+        : token === undefined
+          ? yield* integrations.connection.active(integrationID)
+          : undefined
       if (credentialID && !connection) {
         return yield* new Integration.AuthorizationError({
           cause: new CredentialUnavailableError({ integrationID, credentialID }),
@@ -652,17 +664,28 @@ export const layer = Layer.effect(
             cause: "Selected authentication does not match the model catalog",
           })
       }
-      const selectedVariant = yield* withVariant(catalogModel, variant)
+      const headers = yield* authorized(identities.headers(selectedVariant.headers))
+      const settings = Provider.mergeOverlay(
+        provider?.settings && Struct.omit(provider.settings, ["accountPool"]),
+        Provider.modelSettings(selectedVariant.settings),
+      )
       const runtimeInfo: RuntimeInfo = {
         ...selectedVariant,
-        settings: Provider.mergeOverlay(
-          provider?.settings && Struct.omit(provider.settings, ["accountPool"]),
-          Provider.modelSettings(selectedVariant.settings),
-        ),
+        headers:
+          token === undefined || (named !== undefined && Identity.referenced(selectedVariant.headers).has(named))
+            ? headers
+            : Identity.bearer(headers, token),
+        settings:
+          token === undefined
+            ? settings
+            : {
+                ...(settings && Struct.omit(settings, ["apiKey", "authToken", "accessToken"])),
+                apiKey: Provider.isAISDK(selectedVariant.package) ? AISDK.IDENTITY_KEY : false,
+              },
         ...(credentialID && credential
           ? {
               headers: yield* Effect.try({
-                try: () => ModelCredential.headers(integrationID, credential, selectedVariant.headers),
+                try: () => ModelCredential.headers(integrationID, credential, headers),
                 catch: (cause) => new Integration.AuthorizationError({ cause }),
               }),
             }
@@ -864,5 +887,5 @@ function usesAPIKeyAuth(packageName: string | undefined) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Provider.node, Model.node, Integration.node, Credential.node, Npm.node, AISDK.node, AccountPool.node],
+  deps: [Provider.node, Model.node, Integration.node, Identity.node, Credential.node, Npm.node, AISDK.node, AccountPool.node],
 })

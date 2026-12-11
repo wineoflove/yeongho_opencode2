@@ -14,6 +14,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { Npm } from "@opencode/util/npm"
 import { it } from "./lib/effect"
+import { noIdentities } from "./fixture/identity"
 
 const integrationID = Integration.ID.make("account-fixture")
 const first = Credential.ID.make("cred_first")
@@ -41,6 +42,8 @@ function fixture(
     readonly disappear?: boolean
     readonly openaiOAuth?: boolean
     readonly external?: boolean
+    readonly identity?: string
+    readonly identityHeader?: boolean
   } = {},
 ) {
   const targetID = options.openaiOAuth ? Integration.ID.make("openai") : integrationID
@@ -57,12 +60,14 @@ function fixture(
   const layer = ModelResolver.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        noIdentities,
         Layer.mock(Provider.Service, {
           get: () =>
             Effect.succeed(
               Provider.Info.make({
                 ...Provider.Info.empty(selected.providerID),
                 integrationID: targetID,
+                experimental: options.identity ? { identity: options.identity } : undefined,
                 activation: "enabled",
                 package: selected.package ?? "",
                 settings: {
@@ -82,7 +87,9 @@ function fixture(
           get: () => Effect.succeed(selected),
           catalog: () =>
             Effect.succeed({
-              model: selected,
+              model: options.identityHeader
+                ? Model.Info.make({ ...selected, headers: { authorization: "Bearer {identity:fixture}" } })
+                : selected,
               definition: {
                 catalogAuth: {
                   integrationID: targetID,
@@ -92,6 +99,7 @@ function fixture(
                 provider: Provider.Info.make({
                   ...Provider.Info.empty(selected.providerID),
                   integrationID: targetID,
+                  experimental: options.identity ? { identity: options.identity } : undefined,
                   activation: "enabled",
                   package: selected.package ?? "",
                   settings: {
@@ -221,6 +229,20 @@ const authorization = (resolved: ModelResolver.Resolved) =>
   })
 
 describe("request-local model credentials", () => {
+  for (const options of [{ identity: "fixture" }, { identityHeader: true }]) {
+    it.effect(`rejects mixed identity/account authentication ${JSON.stringify(options)}`, () => {
+      const test = fixture(options)
+      return Effect.gen(function* () {
+        const resolver = yield* ModelResolver.Service
+        for (const binding of [{ credentialID: first }, { useAccountPool: true }]) {
+          const error = yield* resolver.resolveModel(selected, undefined, binding).pipe(Effect.flip)
+          expect(error._tag).toBe("Integration.Authorization")
+        }
+        expect(test.resolved).toEqual([])
+        expect(test.activeLookups()).toBe(0)
+      }).pipe(Effect.provide(test.layer))
+    })
+  }
   it.effect("previews pool context without refreshing or advancing the next real execution", () => {
     const test = fixture()
     return Effect.gen(function* () {

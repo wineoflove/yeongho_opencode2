@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { ai, CompactionPart, LanguageModel, StreamEvent, Message } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -47,7 +47,7 @@ it.effect("pooled step refuses a checkpoint introduced after preparation before 
     const model = SessionRunnerModel.resolved(
       LanguageModel.make({
         id: "fixture", provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -151,7 +151,7 @@ for (const fixture of [
         const model = SessionRunnerModel.resolved(
           LanguageModel.make({
             id: "test-model", provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -286,7 +286,7 @@ it.effect("records the cost the endpoint reports instead of the catalog price", 
       LanguageModel.make({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -369,7 +369,7 @@ const stopTwoTools = (how: {
       LanguageModel.make({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -530,7 +530,7 @@ it.live("stops a running sibling tool when another tool's permission is declined
       LanguageModel.make({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -632,7 +632,7 @@ const interruptOneOfTwoTools = (how: { handoff: boolean }) =>
       LanguageModel.make({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -760,7 +760,7 @@ const declineOneTool = (how: { locationClosed: boolean }) =>
       LanguageModel.make({
         id: "test-model",
         provider: "test",
-        api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
       }),
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -870,7 +870,7 @@ for (const finish of ["stop", "content-filter"] as const) {
           LanguageModel.make({
             id: "test-model",
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
