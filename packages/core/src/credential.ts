@@ -276,7 +276,13 @@ const layer = Layer.effect(
                 )
                   return yield* new ChangedError({ credentialID: expected.id })
                 yield* tx.update(CredentialTable).set({ value }).where(eq(CredentialTable.id, expected.id)).run()
-                return !isDeepStrictEqual(expected.value.metadata, value.metadata)
+                return (
+                  !isDeepStrictEqual(expected.value.metadata, value.metadata) ||
+                  (!value.access &&
+                    !value.refresh &&
+                    expected.value.type === "oauth" &&
+                    Boolean(expected.value.access || expected.value.refresh))
+                )
               }),
             { behavior: "immediate" },
           )

@@ -1,7 +1,7 @@
 import { expect, spyOn } from "bun:test"
 import { Effect, Layer } from "effect"
 import { ai } from "@opencode/ai/effect"
-import { ApiInternal, RequestCredential } from "@opencode/ai/internal"
+import { ApiInternal, RequestCredential } from "@opencode/ai/effect/internal"
 import { Headers } from "effect/http"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"

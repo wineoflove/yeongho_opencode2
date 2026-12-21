@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { ai } from "@opencode/ai/effect"
-import { ApiInternal, RequestCredential } from "@opencode/ai/internal"
+import { ApiInternal, RequestCredential } from "@opencode/ai/effect/internal"
 import { Headers } from "effect/http"
 import { Effect, Layer } from "effect"
 import { AISDK } from "@opencode/core/aisdk"

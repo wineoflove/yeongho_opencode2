@@ -19,11 +19,15 @@ export function retryAfterMs(error: AIError, integrationID: Integration.ID, now 
 }
 
 export function classify(error: AIError): AccountPool.Failure {
-  if (error.reason.http?.status === 403 || error.reason._tag === "ContentPolicy") return "access-denied"
+  if (error.reason.http?.status === 403 || error.reason._tag === "ContentFilter") return "access-denied"
   if (error.reason.http?.status === 401 || error.reason._tag === "Authentication") return "authentication"
   if (error.reason.http?.status === 429 || error.reason._tag === "RateLimit" || error.reason._tag === "QuotaExceeded")
     return "rate-limited"
-  if ((error.reason.http?.status ?? 0) >= 500 || error.reason._tag === "ProviderInternal") return "service"
-  if (error.reason._tag === "Transport" || error.reason._tag === "Timeout") return "transport"
+  if (
+    (error.reason.http?.status ?? 0) >= 500 ||
+    (error.reason._tag === "Provider" && error.reason.problem === "internal")
+  )
+    return "service"
+  if (error.reason._tag === "Network" || error.reason._tag === "Timeout") return "transport"
   return "unknown"
 }

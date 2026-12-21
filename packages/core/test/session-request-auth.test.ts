@@ -1,6 +1,6 @@
+import { languageModel } from "../../ai/test/lib/model"
 import { expect } from "bun:test"
-import { DateTime, Effect } from "effect"
-import { LanguageModel } from "@opencode/ai/effect"
+import { Context, DateTime, Effect } from "effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -35,14 +35,18 @@ it.effect("keeps captured auth in deferred retries despite a different caller co
       time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
       location: Location.Ref.make({ directory: AbsolutePath.make("/fixture") }),
     })
-    const base = SessionRunnerModel.resolved(LanguageModel.make({
-      id: "fixture", provider: "test",
-      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
-    }), {
-      capabilities: { tools: true, input: ["text"], output: ["text"] },
-      cost: [],
-      limit: { context: 1000, output: 100 },
-    })
+    const base = SessionRunnerModel.resolved(
+      languageModel({
+        id: "fixture",
+        provider: "test",
+        api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      }),
+      {
+        capabilities: { tools: true, input: ["text"], output: ["text"] },
+        cost: [],
+        limit: { context: 1000, output: 100 },
+      },
+    )
     const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
     const prepared = yield* Effect.forEach(["chatgpt-token-sharing", null], (method) =>
       requests.primary({
@@ -68,7 +72,7 @@ it.effect("keeps captured auth in deferred retries despite a different caller co
     expect(seen).toEqual([true, false])
   }).pipe(
     Effect.provideService(SessionModelTransport.Service, {
-      bind: () => ({ execute: () => Effect.die("Unexpected transport") }),
+      context: () => Context.empty(),
       close: () => Effect.void,
       closeAll: Effect.void,
     }),

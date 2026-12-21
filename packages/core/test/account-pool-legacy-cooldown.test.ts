@@ -9,9 +9,9 @@ import { KV } from "@opencode/core/kv"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { it } from "./lib/effect"
-import { snapshotOpenAiRateLimits } from "/Users/yeonghokim/apps/ocm-v2-staging/port/backend/src/services/openai-rate-limit-snapshot"
-import { mapLegacyOpenAiCredentials } from "/Users/yeonghokim/apps/ocm-v2-staging/port/backend/src/services/openai-credential-transfer"
-import { planOpenAiRotationTransfer } from "/Users/yeonghokim/apps/ocm-v2-staging/port/backend/src/services/openai-rotation-transfer"
+import { snapshotOpenAiRateLimits } from "./fixture/manager/openai-rate-limit-snapshot"
+import { mapLegacyOpenAiCredentials } from "./fixture/manager/openai-credential-transfer"
+import { planOpenAiRotationTransfer } from "./fixture/manager/openai-rotation-transfer"
 
 const dependencies = Layer.mergeAll(
   LayerNode.compile(KV.node),

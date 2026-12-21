@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Clock, Effect } from "effect"
-import { AIError, HttpContext, RateLimitError } from "@opencode/ai/effect"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { TestClock } from "effect/testing"
 import { AccountPool } from "@opencode/core/account-pool"
 import { AccountPoolFailure } from "@opencode/core/account-pool-failure"
@@ -19,7 +19,7 @@ it.effect("excludes an Anthropic account until its unified reset deadline beyond
     const integrationID = Integration.ID.make("anthropic")
     const now = yield* Clock.currentTimeMillis
     const error = new AIError({
-      reason: new RateLimitError({
+      reason: new AIError.RateLimit({
         message: "fixture",
         http: new HttpContext({
           url: "http://fixture.invalid",

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import { AI, ai, Message } from "@opencode/ai/effect"
-import { WebSocketTransport } from "@opencode/ai/internal"
 import { openai } from "@opencode/ai/providers/openai"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
@@ -9,7 +8,6 @@ import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
 import { Effect, Layer, Schema } from "effect"
-import { Socket } from "effect/socket"
 import { FetchHttpClient, HttpClient } from "effect/http"
 import { makeWebSocketServer } from "./lib/websocket-server"
 
@@ -35,7 +33,6 @@ test("real Responses sockets change account affinity without reusing the other a
   const requests: Array<{ readonly previousResponseID: unknown; readonly connectionID: number }> = []
   await Effect.runPromise(
     Effect.gen(function* () {
-      const constructor = yield* Socket.WebSocketConstructor
       const server = yield* makeWebSocketServer({
         message: (socket, message) => {
           const input = Schema.decodeUnknownSync(
@@ -63,13 +60,10 @@ test("real Responses sockets change account affinity without reusing the other a
           )
         },
       })
-      const transportLayer = SessionModelTransport.makeLayer({
-        open: (input) =>
-          WebSocketTransport.open(input).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor)),
-      })
+      const transportLayer = SessionModelTransport.layer
       yield* Effect.gen(function* () {
         const transport = yield* SessionModelTransport.Service
-        const executor = transport.bind(Session.ID.make("ses_account_transport"))
+        const executor = { session: Session.ID.make("ses_account_transport") }
         const client = AI.layer.pipe(
           Layer.provide(
             Layer.succeed(
@@ -81,7 +75,7 @@ test("real Responses sockets change account affinity without reusing the other a
         const baseURL = server.url.replace(/^ws/, "http").replace(/responses$/, "")
         const first = yield* AI.Service.use((llm) =>
           llm.generate(ai.request({ model: selectedModel(baseURL, "A"), prompt: "First" }), { webSocket: executor }),
-        ).pipe(Effect.provide(client))
+        ).pipe(Effect.provideContext(transport.context(undefined)), Effect.provide(client))
         const second = yield* AI.Service.use((llm) =>
           llm.generate(
             ai.request({
@@ -90,7 +84,7 @@ test("real Responses sockets change account affinity without reusing the other a
             }),
             { webSocket: executor },
           ),
-        ).pipe(Effect.provide(client))
+        ).pipe(Effect.provideContext(transport.context(undefined)), Effect.provide(client))
         yield* AI.Service.use((llm) =>
           llm.generate(
             ai.request({
@@ -105,7 +99,7 @@ test("real Responses sockets change account affinity without reusing the other a
             }),
             { webSocket: executor },
           ),
-        ).pipe(Effect.provide(client))
+        ).pipe(Effect.provideContext(transport.context(undefined)), Effect.provide(client))
         expect(server.state.opens).toBe(3)
         expect(server.state.headers.map((headers) => [headers.authorization, headers["chatgpt-account-id"]])).toEqual([
           ["Bearer fixture-token-A", "A"],
@@ -122,7 +116,6 @@ test("real Responses sockets change account affinity without reusing the other a
 test("a rejected WebSocket upgrade uses the same selected account for HTTP fallback", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
-      const constructor = yield* Socket.WebSocketConstructor
       const server = yield* makeWebSocketServer({
         upgrade: () => false,
         http: async (request) => {
@@ -147,18 +140,15 @@ test("a rejected WebSocket upgrade uses the same selected account for HTTP fallb
           })
         },
       })
-      const transportLayer = SessionModelTransport.makeLayer({
-        open: (input) =>
-          WebSocketTransport.open(input).pipe(Effect.provideService(Socket.WebSocketConstructor, constructor)),
-      })
+      const transportLayer = SessionModelTransport.layer
       yield* Effect.gen(function* () {
         const transport = yield* SessionModelTransport.Service
-        const executor = transport.bind(Session.ID.make("ses_account_fallback"))
+        const executor = { session: Session.ID.make("ses_account_fallback") }
         const model = selectedModel(server.url.replace(/^ws/, "http").replace(/responses$/, ""), "B")
         const client = AI.layer.pipe(Layer.provide(FetchHttpClient.layer))
         const result = yield* AI.Service.use((llm) =>
           llm.generate(ai.request({ model, prompt: "Fallback" }), { webSocket: executor }),
-        ).pipe(Effect.provide(client))
+        ).pipe(Effect.provideContext(transport.context(undefined)), Effect.provide(client))
         expect(Message.text(result.message)).toBe("Fallback reply")
         expect(server.state.headers).toHaveLength(2)
         expect(server.state.headers.map((headers) => [headers.authorization, headers["chatgpt-account-id"]])).toEqual([

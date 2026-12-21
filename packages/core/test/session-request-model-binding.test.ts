@@ -1,19 +1,22 @@
+import { languageModel } from "../../ai/test/lib/model"
 import { expect, test } from "bun:test"
-import { ai, LanguageModel } from "@opencode/ai/effect"
-import { ApiInternal, Auth, AuthSource, RequestCredential } from "@opencode/ai/internal"
+import { ai } from "@opencode/ai/effect"
+import { ApiInternal, Auth, AuthSource, RequestCredential } from "@opencode/ai/effect/internal"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { bindRequestModel } from "@opencode/core/session/request-model-binding"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 
 test("rebinding strips captured account headers from http without dropping non-auth transport settings", () => {
-  const previous = LanguageModel.make({
-    id: "previous", provider: "test",
+  const previous = languageModel({
+    id: "previous",
+    provider: "test",
     api: ChatCompletions.with({ baseURL: "https://hook.invalid/v1", query: { fixture: "preserved" } }),
   })
   const auth = Auth.bearer("fixture-selected")
   const selected = SessionRunnerModel.resolved(
-    LanguageModel.make({
-      id: "selected", provider: "test",
+    languageModel({
+      id: "selected",
+      provider: "test",
       api: ChatCompletions.with({ baseURL: "https://selected.invalid/v1" }),
       auth: AuthSource.custom(auth),
     }),

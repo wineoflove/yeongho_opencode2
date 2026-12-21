@@ -48,6 +48,12 @@ export const Cost = Model.Cost
 export const Type = Model.Type
 export type Type = Model.Type
 
+export const RealtimeAuth = Model.RealtimeAuth
+export type RealtimeAuth = Model.RealtimeAuth
+
+export const Realtime = Model.Realtime
+export type Realtime = Model.Realtime
+
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
 
@@ -422,11 +428,7 @@ export const node = makeLocationNode({
 
 // Signed out, only free OpenCode models are enabled. Clients default to the first available model, so keep
 // these free models ahead of each new free launch instead of letting release order pick the default.
-const PREFERRED_FREE = [
-  "big-pickle",
-  "deepseek-v4.1-flash-free",
-  "muse-spark-1.3-contributor-free",
-]
+const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 function preferFree(models: Info[]) {
   const freeOnly = models.every(
@@ -442,6 +444,14 @@ export function supportsText(model: Pick<Info, "capabilities">) {
     (model.capabilities.input.length === 0 || model.capabilities.input.some((item) => item.startsWith("text"))) &&
     (model.capabilities.output.length === 0 || model.capabilities.output.some((item) => item.startsWith("text")))
   )
+}
+
+export function supportsAudio(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("audio"))
+}
+
+export function supportsImage(model: Pick<Info, "capabilities">) {
+  return model.capabilities.input.some((item) => item.startsWith("image"))
 }
 
 export function compatibility(input: unknown): Compatibility | undefined {

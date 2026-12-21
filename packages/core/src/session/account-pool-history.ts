@@ -1,4 +1,4 @@
-import { AIError, UnsupportedOperationError, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, type LLMRequest } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import type { ModelResolver } from "../model-resolver.js"
 import { SessionHistory } from "./history.js"
@@ -6,7 +6,7 @@ import type { SessionMessage } from "./message.js"
 
 const reject = () =>
   new AIError({
-    reason: new UnsupportedOperationError({
+    reason: new AIError.Unsupported({
       operation: "account-pool native checkpoint replay",
       message:
         "Native checkpoints cannot be used with account pools: checkpoint portability between accounts is unverified",

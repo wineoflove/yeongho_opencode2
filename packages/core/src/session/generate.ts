@@ -2,7 +2,7 @@ export * as SessionGenerate from "./generate.js"
 
 import type { FileSystem } from "../filesystem.js"
 import { AI, AIError, Message, SystemPart } from "@opencode/ai/effect"
-import { Duration, Effect, Option, type JsonSchema } from "effect"
+import { Context, Duration, Effect, Option, type JsonSchema } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -11,7 +11,11 @@ import { Plugin } from "../plugin/service.js"
 import type { Instructions } from "../instructions/index.js"
 import { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
-import type { AgentNotFoundError } from "./error.js"
+import type { PromptInput } from "@opencode/schema/prompt-input"
+import type { Skill } from "../skill.js"
+import { SessionPrompt } from "./prompt.js"
+import { canInline, userContent } from "./runner/to-llm-message.js"
+import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
@@ -29,32 +33,46 @@ import { bindRequestModel } from "./request-model-binding.js"
 import { assertPortableAccountHistory, assertPortableAccountRequest } from "./account-pool-history.js"
 
 export type Error =
+  | AttachmentError
+  | SkillNotFoundError
+  | Skill.LoadError
   | AgentNotFoundError
   | Instructions.InitializationBlocked
   | SessionRunnerModel.Error
   | AIError
   | FileSystem.DirectoryNotFoundError
 
-export type Result = SessionUsage.Recorded & {
-  readonly text: string
-  /** With `output`, the arguments the model passed to the forced output tool, not yet checked against the schema. */
-  readonly output?: unknown
-}
+export type Result = SessionUsage.Recorded & { readonly text: string; readonly output?: unknown }
 
-/** The forced tool a request with `output` answers through. */
 export const OUTPUT_TOOL = "respond"
 
 export interface Input {
   readonly session: SessionSchema.Info
   readonly prompt: string
-  /** Without history, the request carries only `system` and `prompt`, not the Session's instructions or messages. */
+  readonly files?: PromptInput.Prompt["files"]
+  readonly skills?: PromptInput.Prompt["skills"]
   readonly history?: boolean
   readonly system?: string
-  /** Serve this request with another model than the Session's. */
   readonly model?: Model.Ref
-  /** A JSON Schema with an object root. The model must answer by calling {@link OUTPUT_TOOL} with matching arguments. */
   readonly output?: JsonSchema.JsonSchema
 }
+
+const userMessage = Effect.fnUntraced(function* (input: Input) {
+  if (!input.files?.length && !input.skills?.length) return Message.user(input.prompt)
+  const prompt = yield* SessionPrompt.materialize(
+    { text: input.prompt, files: input.files, skills: input.skills },
+    { stage: false },
+  )
+  // Transient requests have no follow-up tool calls to read opaque binaries from disk.
+  for (const file of prompt.files ?? []) {
+    if (!canInline(file))
+      return yield* new AttachmentError({
+        uri: file.name ?? "attachment",
+        message: `Cannot include ${file.name ?? "this attachment"} in a one-shot answer (${file.mime}).`,
+      })
+  }
+  return Message.user(userContent(prompt))
+})
 
 /**
  * Generates text from current Session context without mutating history.
@@ -70,6 +88,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
     yield* Plugin.awaitActivation
     const context = yield* SessionContext.Service
     const pools = Option.getOrUndefined(yield* Effect.serviceOption(AccountPool.Service))
+    const message = yield* userMessage(input)
     // Without history, skip context.select() (MCP flush, tool snapshot, and instruction loading).
     const selected = yield* input.history === false
       ? Effect.gen(function* () {
@@ -87,7 +106,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             model,
             tools: input.output === undefined ? undefined : outputTools(input.output),
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
-            messages: [Message.user(input.prompt)],
+            messages: [message],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session, agent, model, prepared, messages: [] }
@@ -101,7 +120,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             useAccountPool: true,
             advanceAccountPool: false,
           })
-          const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model.ref)
+          const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
           yield* assertPortableAccountHistory(model, history.messages)
           const transcript = SessionModelRequest.baseTranscript({
             agent: selection.agent.info,
@@ -109,6 +128,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             tools: selection.tools,
             initial: history.initial,
             messages: history.messages,
+            attachmentPaths: yield* context.attachmentPaths(history.messages),
           })
           const prepared = yield* context.request.generate({
             session,
@@ -119,7 +139,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             messages: [
               ...transcript.messages,
               ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-              Message.user(input.prompt),
+              message,
             ],
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
@@ -173,6 +193,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
               }),
             )
       ).pipe(
+        Effect.provideContext(prepared.context ?? Context.empty()),
         Effect.flatMap((response) => {
           if (model.accountBinding && pools && response.finish.reason === "content-filter")
             return pools
@@ -237,13 +258,12 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false
-  if (error.reason._tag === "UnsupportedOperation") return true
+  if (error.reason._tag === "Unsupported") return true
   if (error.reason._tag !== "InvalidRequest") return false
   if (error.reason.parameter === "tool_choice" || error.reason.parameter === "toolChoice") return true
   return /tool[_ ]?choice/i.test(`${error.reason.message}\n${error.reason.body ?? ""}`)
 }
 
-// Only the output tool, so the model has nothing else to call; the forced choice makes it answer through it.
 const outputTools = (schema: JsonSchema.JsonSchema): Snapshot => ({
   definitions: [
     { type: "tool", name: OUTPUT_TOOL, description: "Return your answer by calling this tool.", inputSchema: schema },

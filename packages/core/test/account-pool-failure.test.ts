@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, ContentPolicyError, HttpContext, RateLimitError, UnknownProviderError } from "@opencode/ai/effect"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { AccountPoolFailure } from "@opencode/core/account-pool-failure"
 import { Integration } from "@opencode/schema/integration"
 
@@ -12,7 +12,8 @@ describe("pool failure categories", () => {
     [400, "unknown"],
   ] as const)("classifies HTTP %i as %s", (status, expected) => {
     const error = new AIError({
-      reason: new UnknownProviderError({
+      reason: new AIError.Provider({
+        problem: "unknown",
         message: "fixture",
         http: new HttpContext({ url: "http://fixture.invalid", status, headers: {} }),
       }),
@@ -20,9 +21,9 @@ describe("pool failure categories", () => {
     expect(AccountPoolFailure.classify(error)).toBe(expected)
   })
   test("treats an explicit policy rejection without HTTP context as access denial", () => {
-    expect(AccountPoolFailure.classify(new AIError({ reason: new ContentPolicyError({ message: "fixture" }) }))).toBe(
-      "access-denied",
-    )
+    expect(
+      AccountPoolFailure.classify(new AIError({ reason: new AIError.ContentFilter({ message: "fixture" }) })),
+    ).toBe("access-denied")
   })
 })
 
@@ -48,7 +49,8 @@ describe("pool failure retry delay", () => {
     ["overflow", "1e309", undefined, undefined],
   ] as const)("uses only a valid future unified deadline: %s", (_, fiveHour, sevenDay, expected) => {
     const error = new AIError({
-      reason: new UnknownProviderError({
+      reason: new AIError.Provider({
+        problem: "unknown",
         message: "fixture",
         http: new HttpContext({
           url: "http://fixture.invalid",
@@ -66,7 +68,7 @@ describe("pool failure retry delay", () => {
 
   test.each([0, 2000])("preserves explicit retry-after %i ahead of reset headers", (retryAfterMs) => {
     const error = new AIError({
-      reason: new RateLimitError({
+      reason: new AIError.RateLimit({
         message: "fixture",
         retryAfterMs,
         http: new HttpContext({
@@ -89,7 +91,7 @@ describe("pool failure retry delay", () => {
     ["anthropic", 503],
   ] as const)("does not infer reset delays for %s HTTP %i", (integration, status) => {
     const error = new AIError({
-      reason: new RateLimitError({
+      reason: new AIError.RateLimit({
         message: "fixture",
         http: new HttpContext({
           url: "http://fixture.invalid",
@@ -102,7 +104,7 @@ describe("pool failure retry delay", () => {
   })
 
   test("does not infer a reset delay without HTTP context", () => {
-    const error = new AIError({ reason: new RateLimitError({ message: "fixture" }) })
+    const error = new AIError({ reason: new AIError.RateLimit({ message: "fixture" }) })
     expect(AccountPoolFailure.retryAfterMs(error, integrationID, now)).toBeUndefined()
   })
 })

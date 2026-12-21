@@ -1,17 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { beforeEach, expect } from "bun:test"
-import {
-  ai,
-  AI,
-  AIError,
-  InvalidRequestError,
-  StreamEvent,
-  LanguageModel,
-  Message,
-  SystemPart,
-  TransportError,
-  type LLMRequest,
-} from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
@@ -44,6 +33,7 @@ import { Money } from "@opencode/schema/money"
 import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined
@@ -52,12 +42,12 @@ let selections: Array<Session.Info["model"]> = []
 let binding: AccountPool.Binding | undefined
 let poolReservations = 0
 let hiddenSelection = false
-const model = LanguageModel.make({
+const model = languageModel({
   id: "title-model",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
 })
-const smallModel = LanguageModel.make({
+const smallModel = languageModel({
   id: "title-small",
   provider: "test",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -73,7 +63,7 @@ const cost = [
   },
 ]
 const providerRejected = (input: { readonly message: string }) =>
-  new AIError({ reason: new InvalidRequestError(input) })
+  new AIError({ reason: new AIError.InvalidRequest(input) })
 
 const successfulTitle = () =>
   Stream.make(
@@ -113,7 +103,7 @@ const models = Layer.mock(SessionRunnerModel.Service)({
     return Effect.succeed({
       ...SessionRunnerModel.resolved(
         hiddenSelection
-          ? LanguageModel.update(model, { id: "title-hidden" })
+          ? languageModel({ id: "title-hidden", provider: "test", api: model.api })
           : session.model?.id === "title-small"
             ? smallModel
             : model,
@@ -296,7 +286,7 @@ it.effect("does not fall back to another model after a bound title provider fail
     yield* prompt(sessionID, "Fixture")
     binding = { integrationID: Integration.ID.make("test"), credentialID: Credential.ID.make("cred_title_fallback") }
     titleStream = () =>
-      Stream.fail(new AIError({ reason: new InvalidRequestError({ message: "Fixture provider rejection" }) }))
+      Stream.fail(new AIError({ reason: new AIError.InvalidRequest({ message: "Fixture provider rejection" }) }))
     const store = yield* SessionStore.Service
     const before = yield* store.get(sessionID)
     const titles = yield* SessionTitle.Service
@@ -389,7 +379,7 @@ for (const timing of ["start", "end"] as const)
       ]
       titleStream = (request) =>
         ai.stream({ ...request, model: openai({ apiKey: "test" }).model("title-model") }).pipe(
-          Stream.provide(AI.fetchLayer),
+          Stream.provide(AI.layerFetch),
           Stream.provideService(
             FetchHttpClient.Fetch,
             Object.assign(
@@ -856,7 +846,7 @@ it.effect("does not rename after a failed title stream", () =>
     titleStream = () =>
       Stream.fail(
         new AIError({
-          reason: new TransportError({ message: "Disconnected", transport: "http", operation: "request" }),
+          reason: new AIError.Network({ message: "Disconnected", transport: "http", operation: "request" }),
         }),
       )
 

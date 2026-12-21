@@ -54,6 +54,8 @@ const fallbackModels = new Set([
   "gpt-6.2-astra-fast",
   "gpt-6.2-sol",
   "gpt-6.2-sol-fast",
+  "gpt-6.3-astra",
+  "gpt-6.3-astra-fast",
 ])
 const nonRetryableSharingCodes = [
   "subscription_sharing_usage_limit_exceeded",
@@ -312,6 +314,8 @@ export const ChatGPTPlugin = define({
       for (const model of models.list(providerID)) {
         models.update(model.providerID, model.id, (draft) => {
           if (method !== methodID) return
+          const modalities = plan.current?.get(draft.id) ?? plan.current?.get(draft.modelID ?? draft.id)
+          if (modalities) draft.capabilities = Model.mergeCapabilities(modalities, draft.capabilities)
           draft.compatibility = { ...draft.compatibility, supportsEffortUpdates: false }
           // Token sharing does not support native /responses/compact.
           draft.settings = { ...draft.settings, compaction: { type: "summary" } }

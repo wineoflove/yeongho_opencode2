@@ -1,6 +1,5 @@
-import { LanguageModel } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
-import { Api, ApiInternal } from "@opencode/ai/internal"
+import { Api, ApiInternal } from "@opencode/ai/effect/internal"
 import { AccountPool } from "@opencode/core/account-pool"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -132,17 +131,17 @@ export const setup = Effect.fnUntraced(function* (pooled: boolean, mechanism: "s
       draft.enabled = true
     })
   })
-  const base = openai({ apiKey: "fixture-original", baseURL: "https://configured.invalid/v1" }).model(
-    "summary-model",
-  )
+  const base = openai({ apiKey: "fixture-original", baseURL: "https://configured.invalid/v1" }).model("summary-model")
   const record = ApiInternal.internal(base.api)
+  if (ApiInternal.isCustom(record)) throw new Error("Expected the HTTP Responses API")
   const endpointOnly: Api.Language = { ...record, compact: { endpoint: record.compact?.endpoint } }
   const model = {
     ...SessionRunnerModel.resolved(
-      LanguageModel.update(base, {
-        provider: "test",
-        api: mechanism === "endpoint" ? endpointOnly : base.api,
-      }),
+      {
+        ...base,
+        provider: ProviderID.make("test"),
+        api: mechanism === "endpoint" ? ApiInternal.view(endpointOnly, base.id) : base.api,
+      },
       {
         capabilities: { tools: true, input: ["text"], output: ["text"] },
         cost: [],
@@ -192,3 +191,4 @@ export const setup = Effect.fnUntraced(function* (pooled: boolean, mechanism: "s
   })
   return { context, compact, bus, db, store, accounts, integrationID, compaction }
 })
+import { ProviderID } from "@opencode/ai/effect"
