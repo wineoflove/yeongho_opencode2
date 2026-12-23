@@ -101,14 +101,16 @@ it.effect("pooled step refuses a checkpoint introduced after preparation before 
 )
 
 for (const fixture of [
-  { finish: "stop", toolChoice: undefined, pooled: false },
-  { finish: "content-filter", toolChoice: undefined, pooled: false },
-  { finish: "stop", toolChoice: "none", pooled: false },
-  { finish: "stop", toolChoice: undefined, pooled: true },
-  { finish: "content-filter", toolChoice: undefined, pooled: true },
+  { finish: "stop", lastStep: false, toolChoice: undefined, pooled: false },
+  { finish: "content-filter", lastStep: false, toolChoice: undefined, pooled: false },
+  { finish: "stop", lastStep: true, toolChoice: undefined, pooled: false },
+  { finish: "stop", lastStep: true, toolChoice: "none", pooled: false },
+  { finish: "stop", lastStep: false, toolChoice: undefined, pooled: true },
+  { finish: "content-filter", lastStep: false, toolChoice: undefined, pooled: true },
+  { finish: "stop", lastStep: true, toolChoice: undefined, pooled: true },
 ] as const) {
   it.effect(
-    `settles ${fixture.finish} with tool choice ${fixture.toolChoice ?? "default"} pooled=${fixture.pooled}`,
+    `settles ${fixture.finish} on ${fixture.lastStep ? "last" : "regular"} step with tool choice ${fixture.toolChoice ?? "default"} pooled=${fixture.pooled}`,
     () =>
       Effect.gen(function* () {
         const db = (yield* Database.Service).db
@@ -217,7 +219,7 @@ for (const fixture of [
                   ),
                 ),
             },
-            lastStep: fixture.toolChoice === "none",
+            lastStep: fixture.lastStep,
             retry: (_cause, _error, retry) =>
               Effect.succeed(retry ? { retry: true, attempt: 2, delay: 0 } : { retry: false }),
             recoverContinuation: true,
@@ -226,18 +228,13 @@ for (const fixture of [
           })
           .pipe(Effect.exit)
         expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
-        expect(executions).toBe(fixture.toolChoice === "none" ? 0 : 1)
+        expect(executions).toBe(fixture.lastStep ? 0 : 1)
         if (fixture.pooled && fixture.finish === "content-filter") {
           const pools = yield* AccountPool.Service
           expect((yield* pools.status(Integration.ID.make("fixture"))).paused).toBe(true)
         }
         if (Exit.isSuccess(result))
-          expect(result.value).toEqual(
-            SessionStep.Outcome.Completed({
-              needsContinuation: fixture.toolChoice !== "none",
-              cache: { started: 0, ttl: undefined },
-            }),
-          )
+          expect(result.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep }))
         expect(yield* llm.requests()).toHaveLength(1)
         expect(captures).toBe(2)
         const [message] = yield* SessionHistory.withParts(
@@ -248,7 +245,7 @@ for (const fixture of [
           finish: fixture.finish,
           tokens: { input: 10, output: 4, reasoning: 2, cache: { read: 3, write: 2 } },
           snapshot: { start, end, files },
-          content: [{ type: "tool", state: { status: fixture.toolChoice === "none" ? "error" : "completed" } }],
+          content: [{ type: "tool", state: { status: fixture.lastStep ? "error" : "completed" } }],
         })
         expect(message?.data).toHaveProperty("cost", expect.closeTo(0.0000233, 10))
         const events = yield* db
@@ -262,9 +259,9 @@ for (const fixture of [
         expect(types.filter((type) => type === "session.step.streamed.1")).toHaveLength(1)
         expect(types.filter((type) => type === terminal)).toHaveLength(1)
         expect(types.indexOf("session.step.streamed.1")).toBeLessThan(types.indexOf(terminal))
-        expect(
-          types.indexOf(fixture.toolChoice === "none" ? "session.tool.failed.2" : "session.tool.success.2"),
-        ).toBeLessThan(types.indexOf(terminal))
+        expect(types.indexOf(fixture.lastStep ? "session.tool.failed.2" : "session.tool.success.2")).toBeLessThan(
+          types.indexOf(terminal),
+        )
       }),
   )
 }
@@ -820,10 +817,25 @@ const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.Execu
     return { exit, stops, data: message?.data }
   })
 
+it.live("reports the cause even when its text also appears in the command", () =>
+  Effect.gen(function* () {
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Unable to execute command: echo denied", error: new Error("denied") }),
+    )
+    expect(data).toMatchObject({
+      content: [{ type: "tool", state: { status: "error", error: { message: "denied" } } }],
+    })
+  }),
+)
+
 it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
     const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Command failed", error: new Error(lines.join("\n")) }),
+    )
     expect(data).toMatchObject({
       content: [
         {
