@@ -40,9 +40,14 @@ export const OpenAIContextCapsPlugin = define({
             : item.catalogAuth?.method != null && methodIDs.has(item.catalogAuth.method)
         for (const model of item.models.values()) {
           const id = model.modelID ?? model.id
-          // Codex also recommends 500k for newer Sol/Terra on direct API keys, past the 272k price increase.
-          const codex = openai && (subscription || /^gpt-\d+(?:\.\d+)?-(sol|terra)\b/.test(id))
-          const input = codex ? cap(id) : standardInput(model)
+          // OpenAI recommends a 500k default input window for GPT-6.1+ Sol and Terra, past the 272k price increase.
+          const solTerraID = solTerra.test(id) ? id : solTerra.test(model.id) ? model.id : undefined
+          const input =
+            openai && subscription
+              ? cap(id)
+              : solTerraID && cap(solTerraID) === currentInput
+                ? currentInput
+                : standardInput(model)
           if (!input || SessionCompaction.inputWindow(model.limit) <= input) continue
           // Mutate via get() instead of list() or update() so untouched models across active providers stay uncloned
           // and models removed by earlier transforms are not recreated as default stubs.
@@ -59,6 +64,7 @@ export const OpenAIContextCapsPlugin = define({
 
 // Metered GPT models can be sold through any provider. Use that listing's first price increase.
 const gpt = /(^|[/.])gpt-/
+const solTerra = /(?:^|[/.])gpt-\d+(?:\.\d+)?-(sol|terra)\b/
 function standardInput(model: Model.Info) {
   if (!/^gpt(?:-|$)/.test(model.family ?? "") && !gpt.test(model.id) && !gpt.test(model.modelID ?? "")) return
   const base = model.cost.find((cost) => !cost.tier)
@@ -79,7 +85,7 @@ function standardInput(model: Model.Info) {
 }
 
 function cap(apiID: string) {
-  const match = apiID.match(/^gpt-(\d+)(?:\.(\d+))?/)
+  const match = apiID.match(/(?:^|[/.])gpt-(\d+)(?:\.(\d+))?/)
   if (!match) return currentInput
   if (apiID.includes("-astra")) return legacyInput
   const major = Number(match[1])

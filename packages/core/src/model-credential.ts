@@ -42,6 +42,14 @@ export class AccountIdentityUnavailableError extends Error {
   }
 }
 
+export function withoutAccountHeaders(headers: Readonly<Record<string, string>>) {
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) => !["authorization", "x-api-key", "api-key", "chatgpt-account-id"].includes(name.toLowerCase()),
+    ),
+  )
+}
+
 /** Keeps a request's OpenAI account header paired with its selected credential, never the active-account snapshot. */
 export function headers(
   integrationID: Integration.ID,

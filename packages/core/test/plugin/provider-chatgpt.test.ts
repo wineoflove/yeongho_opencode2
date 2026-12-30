@@ -2,7 +2,7 @@ import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../../ai/test/lib/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
 import { Effect } from "effect"
@@ -277,19 +277,19 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("keeps the Codex browser and headless methods alongside token sharing", () =>
+  it.effect("lists the Codex browser and headless methods ahead of token sharing", () =>
     Effect.gen(function* () {
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
       const integrations = yield* Integration.Service
       expect(
         (yield* integrations.get(Integration.ID.make("openai")))?.methods.map(
           (method) => method.type === "oauth" && method.id,
         ),
       ).toEqual([
-        Integration.MethodID.make("chatgpt-token-sharing"),
         Integration.MethodID.make("chatgpt-browser"),
         Integration.MethodID.make("chatgpt-headless"),
+        Integration.MethodID.make("chatgpt-token-sharing"),
       ])
     }),
   )
@@ -991,6 +991,64 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
+  it.effect("keeps the shared plan list across account switches without polling individual accounts", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        for (const id of ["gpt-6-sol", "gpt-6.2-sol"])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-6.2-sol-fast"), (model) => {
+          model.modelID = Model.ID.make("gpt-6.2-sol")
+        })
+      })
+      const sharing = (access: string, clientID: string) =>
+        credentials.create({
+          integrationID: Integration.ID.make("openai"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+            access,
+            refresh: "refresh",
+            expires: Date.now() + 60 * 60_000,
+            metadata: { clientID },
+          }),
+        })
+      yield* sharing("token-a", "oaiapp_a")
+      const requests: string[] = []
+      yield* addPlugin(
+        HttpClient.make((request) => {
+          requests.push(request.url)
+          return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 })))
+        }),
+      ).pipe(
+        Effect.provideService(
+          ModelsDev.Service,
+          subscriptionCatalog({ current: { "openai-chatgpt": [{ id: "gpt-6-sol" }, { id: "gpt-6.2-sol" }] } }),
+        ),
+      )
+      const available = models.available().pipe(
+        Effect.map((all) =>
+          all
+            .filter((model) => model.providerID === Provider.ID.openai)
+            .map((model) => String(model.id))
+            .sort()
+            .join(),
+        ),
+      )
+      yield* drain
+      expect(yield* available).toBe("gpt-6-sol,gpt-6.2-sol")
+      yield* credentials.activate((yield* sharing("token-b", "oaiapp_b")).id)
+      yield* drain
+      expect(yield* available).toBe("gpt-6-sol,gpt-6.2-sol")
+      expect(requests).toEqual([])
+    }),
+  )
+
   it.effect("keeps the token-sharing safeguards when the token cannot be refreshed at load", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
@@ -1013,8 +1071,8 @@ describe("ChatGPTPlugin", () => {
           expires: 1,
         }),
       })
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
 
       const provider = required(yield* catalog.get(Provider.ID.openai))
       expect(provider.settings?.transport).toBe("http")

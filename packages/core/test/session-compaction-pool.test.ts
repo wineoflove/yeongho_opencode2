@@ -130,7 +130,7 @@ for (const pooled of [false, true]) {
         "https://hook.invalid/custom/responses",
       ])
       expect(sent.map((request) => request.headers.get("authorization"))).toEqual(
-        pooled ? ["Bearer fixture-A", "Bearer fixture-B"] : ["Bearer fixture-original", "Bearer fixture-original"],
+        pooled ? ["Bearer fixture-A", "Bearer fixture-B"] : ["Bearer fixture-old-hook", "Bearer fixture-old-hook"],
       )
       expect(sent.map((request) => request.headers.get("chatgpt-account-id"))).toEqual(
         pooled ? [null, null] : ["old-account", "old-account"],

@@ -17,6 +17,7 @@ test("rebinding strips captured account headers from http without dropping non-a
     languageModel({
       id: "selected",
       provider: "test",
+      capabilities: { tools: { updates: ["add"] } },
       api: ChatCompletions.with({ baseURL: "https://selected.invalid/v1" }),
       auth: AuthSource.custom(auth),
     }),
@@ -41,6 +42,11 @@ test("rebinding strips captured account headers from http without dropping non-a
     },
   })
   const rebound = bindRequestModel(request, selected)
+  expect(selected.model.capabilities?.tools?.updates).toEqual(["add"])
+  expect(rebound.model.capabilities?.tools?.updates).toBeUndefined()
+  expect(bindRequestModel({ ...request, model: selected.model }, selected).model.capabilities?.tools?.updates).toEqual([
+    "add",
+  ])
   expect(rebound.model.id).toBe(selected.model.id)
   expect(rebound.model.auth).toBe(selected.model.auth)
   expect(Object.hasOwn(rebound.model.api, "auth")).toBe(false)

@@ -1,24 +1,25 @@
-import type { LLMRequest } from "@opencode/ai/effect"
+import type { TextRequest } from "@opencode/ai/effect"
 import { ApiInternal } from "@opencode/ai/effect/internal"
-import type { ModelResolver } from "../model-resolver.js"
+import { ModelCredential } from "../model-credential.js"
+import { ModelResolver } from "../model-resolver.js"
 
-export function bindRequestModel(request: LLMRequest, selected: ModelResolver.Resolved): LLMRequest {
+export function bindRequestModel(request: TextRequest, selected: ModelResolver.Resolved): TextRequest {
+  const model =
+    request.model.capabilities?.tools?.updates === undefined
+      ? ModelResolver.withoutToolUpdates(selected.model)
+      : selected.model
   return {
     ...request,
     model: {
-      ...selected.model,
-      api: selected.model.api.with({
+      ...model,
+      api: model.api.with({
         baseURL: request.model.api.baseURL,
         query: ApiInternal.internal(request.model.api).query,
       }),
     },
     http: {
       ...request.http,
-      headers: Object.fromEntries(
-        Object.entries(request.http?.headers ?? {}).filter(
-          ([name]) => !["authorization", "x-api-key", "api-key", "chatgpt-account-id"].includes(name.toLowerCase()),
-        ),
-      ),
+      headers: ModelCredential.withoutAccountHeaders(request.http?.headers ?? {}),
     },
   }
 }

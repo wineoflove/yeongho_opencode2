@@ -1,4 +1,4 @@
-import { AIError, type LLMRequest } from "@opencode/ai/effect"
+import { AIError, type TextRequest } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import type { ModelResolver } from "../model-resolver.js"
 import { SessionHistory } from "./history.js"
@@ -21,7 +21,7 @@ export const assertPortableAccountHistory = (
 
 export const assertPortableAccountRequest = (
   model: ModelResolver.Resolved,
-  request: LLMRequest,
+  request: TextRequest,
 ): Effect.Effect<void, AIError> =>
   model.accountBinding && request.messages.some((message) => message.content.some((part) => part.type === "compaction"))
     ? Effect.fail(reject())

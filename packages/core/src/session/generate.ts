@@ -16,6 +16,7 @@ import type { Skill } from "../skill.js"
 import { SessionPrompt } from "./prompt.js"
 import { canInline, userContent } from "./runner/to-llm-message.js"
 import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
+import { SessionCompaction } from "./compaction.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
@@ -29,6 +30,7 @@ import { SessionUsage } from "./usage.js"
 import { AccountPool } from "../account-pool.js"
 import { AccountPoolFailure } from "../account-pool-failure.js"
 import { Integration } from "../integration.js"
+import { Token } from "../util/token.js"
 import { bindRequestModel } from "./request-model-binding.js"
 import { assertPortableAccountHistory, assertPortableAccountRequest } from "./account-pool-history.js"
 
@@ -100,13 +102,24 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             useAccountPool: true,
             advanceAccountPool: false,
           })
+          const tools = input.output === undefined ? undefined : outputTools(input.output)
           const prepared = yield* context.request.generate({
             session,
             agent,
             model,
-            tools: input.output === undefined ? undefined : outputTools(input.output),
+            tools,
             system: input.system === undefined ? [] : [SystemPart.make(input.system)],
             messages: [message],
+            inputTokens: {
+              measured: 0,
+              estimated:
+                Token.estimate(input.system ?? "") +
+                (tools?.definitions.reduce(
+                  (sum, tool) => sum + Token.estimate(tool.name + tool.description + JSON.stringify(tool.inputSchema)),
+                  0,
+                ) ?? 0) +
+                message.content.reduce((sum, part) => sum + SessionCompaction.estimatePart(part), 0),
+            },
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session, agent, model, prepared, messages: [] }
@@ -122,25 +135,49 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
           })
           const history = yield* SessionHistory.preview(database.db, session.id, selection.instructions, model)
           yield* assertPortableAccountHistory(model, history.messages)
+          const attachmentPaths = yield* context.attachmentPaths(history.messages)
           const transcript = SessionModelRequest.baseTranscript({
             agent: selection.agent.info,
             model,
             tools: selection.tools,
             initial: history.initial,
             messages: history.messages,
-            attachmentPaths: yield* context.attachmentPaths(history.messages),
+            attachmentPaths,
+          })
+          const added = [...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []), message]
+          const tools = input.output === undefined ? selection.tools : outputTools(input.output)
+          const estimate = SessionCompaction.estimatePrompt({
+            session,
+            agent: selection.agent,
+            model,
+            initial: history.initial,
+            messages: history.messages,
+            tools: selection.tools,
+            attachmentPaths,
           })
           const prepared = yield* context.request.generate({
             session,
             agent: selection.agent.id,
             model,
-            tools: input.output === undefined ? selection.tools : outputTools(input.output),
+            tools,
             system: [...transcript.system, ...(input.system === undefined ? [] : [SystemPart.make(input.system)])],
-            messages: [
-              ...transcript.messages,
-              ...(history.instructionUpdate ? [Message.system(history.instructionUpdate)] : []),
-              message,
-            ],
+            messages: [...transcript.messages, ...added],
+            inputTokens: {
+              measured: estimate.measured,
+              estimated:
+                estimate.estimated +
+                Token.estimate(input.system ?? "") +
+                (input.output === undefined
+                  ? 0
+                  : tools.definitions.reduce(
+                      (sum, tool) => sum + Token.estimate(tool.name + tool.description + JSON.stringify(tool.inputSchema)),
+                      0,
+                    )) +
+                added.reduce(
+                  (sum, item) => sum + item.content.reduce((total, part) => total + SessionCompaction.estimatePart(part), 0),
+                  0,
+                ),
+            },
             ...(input.output === undefined ? {} : { toolChoice: { type: "tool", name: OUTPUT_TOOL } }),
           })
           return { session, agent: selection.agent.id, model, prepared, messages: history.messages }

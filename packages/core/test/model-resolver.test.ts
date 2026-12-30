@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
-import { AI, AIError, ai, type LanguageModel, Message } from "@opencode/ai/effect"
+import { AI, AIError, ai, type Model as AIModel, Message } from "@opencode/ai/effect"
 import { ApiInternal, RequestCredential } from "@opencode/ai/effect/internal"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { compileRequest } from "@opencode/ai/testing"
+import { compileRequest } from "../../ai/test/lib/testing"
 import { ConfigProvider, Effect, Exit, Layer, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse, Headers } from "effect/http"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
@@ -24,7 +24,7 @@ import { it } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
 // The request a model sends, captured before it leaves; fails when the request fails before it is sent.
-const sent = Effect.fnUntraced(function* (model: LanguageModel) {
+const sent = Effect.fnUntraced(function* (model: AIModel) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = []
   const http = Layer.succeed(
     HttpClient.HttpClient,
@@ -41,7 +41,7 @@ const sent = Effect.fnUntraced(function* (model: LanguageModel) {
 })
 
 // The api-version an Azure model sends.
-const azureQuery = (model: LanguageModel) =>
+const azureQuery = (model: AIModel) =>
   withConfigEnv({ AZURE_OPENAI_API_KEY: "fixture" }, () => sent(model)).pipe(
     Effect.map((request) => new URL(request.url).searchParams.get("api-version")),
   )
@@ -62,6 +62,7 @@ interface RequestOptions {
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
+  const { supportsToolUpdates, ...compatibility } = options.compatibility ?? {}
   const info: Model.MutableInfo = {
     id: ID.make("test-model"),
     modelID: ID.make(options.modelID ?? "api-test-model"),
@@ -69,7 +70,12 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
     canonical: options.canonical,
     family: options.family === undefined ? undefined : Model.Family.make(options.family),
     name: "Test model",
-    compatibility: options.compatibility,
+    compatibility: options.compatibility
+      ? {
+          ...compatibility,
+          ...(supportsToolUpdates === undefined ? {} : { supportsToolUpdates: [...supportsToolUpdates] }),
+        }
+      : undefined,
     package: packageName,
     settings: options.settings ?? {},
     headers: options.headers ?? { "x-test": "header" },
@@ -778,7 +784,7 @@ describe("ModelResolver", () => {
       withConfigEnv({}, () =>
         Effect.gen(function* () {
           const resolver = yield* ModelResolver.Service
-          const resolved = yield* resolver.resolveModel(native[0])
+          const resolved = yield* resolver.resolveModel({ ...native[0], headers: { "x-gateway-key": "header" } })
           // Its own key, never the identity's token.
           expect((yield* sent(resolved.model)).headers.authorization).toBe("Bearer configured-key")
         }).pipe(
